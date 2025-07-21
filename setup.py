@@ -1,6 +1,6 @@
 from setuptools import find_packages, setup
 
-package_name = 'hand-eye_calibration_ros2'
+package_name = 'hand_eye_calibration_ros2'
 
 setup(
     name=package_name,
@@ -20,7 +20,7 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            f'hand-eye_calibration_node = {package_name}.hand-eye_calibration_node:main',
+            f'hand_eye_calibration_node = {package_name}.hand_eye_calibration_node:main',
         ],
     },
 )
