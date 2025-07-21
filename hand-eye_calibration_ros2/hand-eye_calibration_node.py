@@ -158,7 +158,7 @@ class HandEyeCalibratorNode(Node):
 
         # Subscribers #d a modifcare
         self.robot_pose_sub = self.create_subscription(
-            PoseStamped, '/setup1/robot1/rpwc_robot_curr_pose', self.robot_pose_callback, 10)
+            PoseStamped, '/ur10e_fk_pose', self.robot_pose_callback, 10)
         self.marker_pose_sub = self.create_subscription(
             PoseStamped, '/aruco_CT/aruco_single/pose', self.marker_pose_callback, 10)
             
