@@ -16,5 +16,61 @@ Il nodo si iscrive ai topic delle pose del robot e del marker, offre servizi per
 
    ```bash
   cd ~/ros2_ws
-  colcon build --packages-select hand_eye_calibration_pkg
+  colcon build --packages-select hand_eye_calibration_pkg```
+  ```
+### Nodi da lanciare
+per la realsense
+```bash
+ros2 launch realsense2_camera rs_launch.py
 ```
+Specifico per un certo tipo di marker
+```bash
+ros2 launch aruco_ros single.launch.py     image_topic:=/camera/camera/color/image_raw     camera_info_topic:=/camera/camera/color/camera_info     marker_size:=0.15     marker_id:=257     camera_frame:=camera_color_optical_frame
+```
+
+### Processo di Calibrazione
+La calibrazione è un processo in due fasi:
+
+#### Fase 1: Cattura delle Pose
+Per ottenere una calibrazione affidabile, sono necessarie almeno 3 pose distinte. Più pose (e più varie sono le configurazioni spaziali) portano generalmente a risultati migliori.
+
+Sposta il robot in una posizione dove il marker è visibile e stabile per la telecamera.
+
+Richiama il servizio take_pose dal terminale:
+
+   ```bash
+
+ros2 service call /calibration_take_pose std_srvs/srv/Empty {}
+```
+Il nodo stamperà un messaggio di successo o avviso.
+
+Ripeti i passi 1 e 2 almeno 3 volte, spostando il robot in posizioni significativamente diverse tra una cattura e l'altra. Evita movimenti lineari o rotazioni su un solo asse; cerca di coprire un buon range di movimento.
+
+
+
+
+#### Fase 2: Esecuzione della Calibrazione
+Una volta catturato un numero sufficiente di pose, puoi avviare la calibrazione:
+
+Richiama il servizio calibrate:
+
+   ```bash
+
+
+ros2 service call /calibrate std_srvs/srv/Empty {}
+```
+
+Il nodo eseguirà l'algoritmo di calibrazione Hand-Eye. Se la calibrazione ha successo, stamperà la matrice di trasformazione risultante ```tool0``` nel terminale e la pubblicherà come trasformazione statica TF2.
+
+```
+
+[INFO] [hand_eye_calibrator_python]: Calibrazione completata con successo!
+[INFO] [hand_eye_calibrator_python]: Matrice di trasformazione (End-Effector -> Camera):
+[[X.XXX Y.YYY Z.ZZZ W.WWW]
+ [A.AAA B.BBB C.CCC D.DDD]
+ [E.EEE F.FFF G.GGG H.HHH]
+ [0.000 0.000 0.000 1.000]]
+[INFO] [hand_eye_calibrator_python]: Trasformazione pubblicata su /tf_static.
+[INFO] [hand_eye_calibrator_python]: Pose raccolte resettate.
+```
+
