@@ -7,6 +7,7 @@ from std_srvs.srv import Empty
 from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
 import yaml
 import os
+from ament_index_python.packages import get_package_share_directory # Necessario per trovare il percorso del pacchetto
 
 def skew(v):
     """
@@ -142,6 +143,65 @@ def matrix_to_transform_stamped(matrix, stamp, frame_id, child_frame_id):
     t.transform.rotation.w = quat[3]
     return t
 
+## --- FUNZIONE MODIFICATA PER IL DOPPIO SALVATAGGIO YAML ---
+def save_calibration_to_yaml(transform_stamped: TransformStamped, node: Node):
+    """
+    Salva i dati di trasformazione in due posizioni:
+    1. Nella directory 'share/config' del pacchetto ROS 2.
+    2. In una cartella 'calibration_results' direttamente nel ros2_ws.
+    :param transform_stamped: Il messaggio TransformStamped da salvare.
+    :param node: Il nodo ROS 2 per accedere al logger e al percorso del pacchetto.
+    """
+    translation = transform_stamped.transform.translation
+    rotation = transform_stamped.transform.rotation
+
+    calibration_data = {
+        'parent_frame_id': transform_stamped.header.frame_id,
+        'child_frame_id': transform_stamped.child_frame_id,
+        'translation': {
+            'x': float(translation.x),
+            'y': float(translation.y),
+            'z': float(translation.z)
+        },
+        'rotation': {
+            'x': float(rotation.x),
+            'y': float(rotation.y),
+            'z': float(rotation.z),
+            'w': float(rotation.w)
+        }
+    }
+
+    # --- PRIMO SALVATAGGIO: Nella directory 'share/config' del pacchetto ---
+    try:
+        # Assicurati che 'hand_eye_calibration_node' sia il NOME VERO del tuo pacchetto ROS 2
+        pkg_name = 'hand_eye_calibration_ros2' # SOSTITUISCI CON IL NOME VERO DEL TUO PACCHETTO!
+        pkg_share_dir = get_package_share_directory(pkg_name)
+        config_dir_pkg = os.path.join(pkg_share_dir, 'config')
+        os.makedirs(config_dir_pkg, exist_ok=True)
+        
+        yaml_file_path_pkg = os.path.join(config_dir_pkg, 'hand_eye_calibration_pkg_share.yaml') # Nome specifico per distinguere
+
+        with open(yaml_file_path_pkg, 'w') as f:
+            yaml.dump(calibration_data, f, default_flow_style=False)
+        node.get_logger().info(f"Calibrazione salvata in (pkg share): {yaml_file_path_pkg}")
+    except Exception as e:
+        node.get_logger().error(f"Errore durante il salvataggio del file YAML in pkg share: {e}")
+
+    # --- SECONDO SALVATAGGIO: In una cartella 'calibration_results' nel ros2_ws ---
+    try:
+        home_dir = os.path.expanduser("~")
+        ros2_ws_dir = os.path.join(home_dir, 'ros2_ws') # Assumi che il workspace sia ~/ros2_ws
+        results_dir_ws = os.path.join(ros2_ws_dir, 'calibration_results')
+        os.makedirs(results_dir_ws, exist_ok=True)
+        
+        yaml_file_path_ws = os.path.join(results_dir_ws, 'hand_eye_calibration_ws_results.yaml') # Nome specifico per distinguere
+
+        with open(yaml_file_path_ws, 'w') as f:
+            yaml.dump(calibration_data, f, default_flow_style=False)
+        node.get_logger().info(f"Calibrazione salvata in (ws results): {yaml_file_path_ws}")
+    except Exception as e:
+        node.get_logger().error(f"Errore durante il salvataggio del file YAML in ws results: {e}")
+
 class HandEyeCalibratorNode(Node):
     def __init__(self):
         super().__init__('hand_eye_calibrator_python')
@@ -211,7 +271,11 @@ class HandEyeCalibratorNode(Node):
                 'tool0',  # Assicurati che questo sia il frame corretto del tuo EE
                 'camera_color_optical_frame' # E il frame della camera
             )
+
             self.tf_static_broadcaster.sendTransform(transform_stamped)
+                        # --- AGGIUNGI QUI IL SALVATAGGIO SU FILE YAML ---
+            save_calibration_to_yaml(transform_stamped, self)
+            # ------------------------------------------------
             self.get_logger().info("Trasformazione pubblicata su /tf_static.")
         else:
             self.get_logger().error("La funzione di calibrazione non ha restituito un risultato.")
