@@ -74,3 +74,11 @@ Il nodo eseguirà l'algoritmo di calibrazione Hand-Eye. Se la calibrazione ha su
 [INFO] [hand_eye_calibrator_python]: Pose raccolte resettate.
 ```
 
+Salvataggio su File YAML (Doppio Salvataggio): I dati della trasformazione verranno salvati in due posizioni:
+
+Directory share del Pacchetto: Situata in ```install/<il_tuo_nome_pacchetto>/share/<il_tuo_nome_pacchetto>/config/hand_eye_calibration_pkg_share.yaml``` 
+Questa posizione è ideale per la distribuzione del tuo pacchetto.
+
+Directory calibration_results del Workspace: Situata in ```~/ros2_ws/calibration_results/hand_eye_calibration_ws_results.yaml``` (assumendo che il tuo workspace sia ```~/ros2_ws```). 
+Questa è comoda per l'accesso diretto e il debug.
+
