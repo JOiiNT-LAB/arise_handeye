@@ -18,6 +18,21 @@ Il nodo si iscrive ai topic delle pose del robot e del marker, offre servizi per
   cd ~/ros2_ws
   colcon build --packages-select hand_eye_calibration_pkg```
   ```
+
+
+Controlla il file HandEyeCalibratorNode.py per assicurarti che i topic sottoscritti per la posa del robot ```/ur10e_fk_pose``` e 
+la posa del marker ```/aruco_single/pose``` corrispondano correttamente a ciò che i tuoi nodi robot e ArUco stanno pubblicando.
+#### NB: ```/ur10e_fk_pose```  è il nodo utilizzato per estrarre la posizione del EE, con altri robot potrebbero avere dei nomi diversi
+
+
+
+
+
+
+
+
+
+   
 ### Nodi da lanciare
 per la realsense
 ```bash
