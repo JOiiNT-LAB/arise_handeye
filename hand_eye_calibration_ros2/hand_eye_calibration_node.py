@@ -270,6 +270,7 @@ class HandEyeCalibratorNode(Node):
                 self.get_clock().now().to_msg(),
                 'tool0',  # Assicurati che questo sia il frame corretto del tuo EE
                 'camera_color_optical_frame' # E il frame della camera
+
             )
 
             self.tf_static_broadcaster.sendTransform(transform_stamped)
