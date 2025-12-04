@@ -8,7 +8,7 @@ from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
 import yaml
 import os
 from ament_index_python.packages import get_package_share_directory # Necessario per trovare il percorso del pacchetto
-
+#prova
 def skew(v):
     """
     Converte un vettore 3D nella sua matrice asimmetrica (skew-symmetric).
