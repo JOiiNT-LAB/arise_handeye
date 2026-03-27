@@ -23,93 +23,79 @@ def skew(v):
 
 def hand_eye_calibration(robot_poses, marker_poses):
     """
-    Esegue la calibrazione Hand-Eye AX=XB.
-    :param robot_poses: Lista di pose del robot (da base a end-effector) come matrici 4x4 di NumPy (T_base_link^tool0).
-    :param marker_poses: Lista di pose del marker (da camera a marker) come matrici 4x4 di NumPy (T_camera^marker).
-    :return: La trasformazione T da end-effector a camera (la matrice X, T_tool0^camera), o None se fallisce.
+    Calibrazione Hand-Eye AX = XB
+    robot_poses: T_base^ee
+    marker_poses: T_camera^marker
+    ritorna: T_ee^camera
     """
+
     M = len(robot_poses)
     if M < 3:
-        print("Sono necessarie almeno 3 pose per una calibrazione affidabile.")
+        print("Servono almeno 3 pose")
         return None
 
-    A_rot_list = [] # Rinominato per chiarezza, erano A_rot nel tuo codice
-    B_rot_list = [] # Rinominato per chiarezza, erano B_rot nel tuo codice
+    A_rot_list = []
+    B_rot_list = []
 
+    # =========================
+    # ROTAZIONE
+    # =========================
     for i in range(M):
         for j in range(i + 1, M):
-            # Calcolo di A_ij = T_tool0_i^tool0_j
-            # A_ij = (T_base_link^tool0_i)^-1 @ T_base_link^tool0_j
-            T_robot_pose_i = robot_poses[i]
-            T_robot_pose_j = robot_poses[j]
-            A_ij = np.linalg.inv(T_robot_pose_i) @ T_robot_pose_j # CORREZIONE: Era inv(T_a2) @ T_a1
 
-            # Calcolo di B_ij = T_camera_j^camera_i
-            # B_ij = (T_camera_j^marker)^-1 @ T_camera_i^marker
-            T_marker_pose_i = marker_poses[i] # T_camera_i^marker
-            T_marker_pose_j = marker_poses[j] # T_camera_j^marker
-            B_ij = np.linalg.inv(T_marker_pose_j) @ T_marker_pose_i # CORREZIONE: Era T_b2 @ inv(T_b1)
+            A_ij = np.linalg.inv(robot_poses[i]) @ robot_poses[j]
 
-            R_a_ij = A_ij[:3, :3]
-            R_b_ij = B_ij[:3, :3]
-            
-            P_a_ij = Rotation.from_matrix(R_a_ij).as_rotvec(degrees=False)
-            P_b_ij = Rotation.from_matrix(R_b_ij).as_rotvec(degrees=False)
+            # ⚠️ VERSIONE CONSIGLIATA
+            B_ij = np.linalg.inv(marker_poses[i]) @ marker_poses[j]
 
-            A_rot_list.append(skew(P_a_ij + P_b_ij))
-            B_rot_list.append(P_b_ij - P_a_ij)
+            R_a = A_ij[:3, :3]
+            R_b = B_ij[:3, :3]
+
+            P_a = Rotation.from_matrix(R_a).as_rotvec()
+            P_b = Rotation.from_matrix(R_b).as_rotvec()
+
+            A_rot_list.append(skew(P_a + P_b))
+            B_rot_list.append(P_b - P_a)
 
     A_rot = np.vstack(A_rot_list)
     B_rot = np.concatenate(B_rot_list)
 
-    # Risolviamo per la rotazione R_x (che è R_tool0^camera)
-    try:
-        P_cg_prime = np.linalg.solve(A_rot.T @ A_rot, A_rot.T @ B_rot)
-    except np.linalg.LinAlgError:
-        print("Errore di soluzione lineare per la rotazione. Dati insufficienti o mal condizionati.")
-        return None
+    # ✔ soluzione robusta
+    P_x, *_ = np.linalg.lstsq(A_rot, B_rot, rcond=None)
 
-    P_cg_norm = np.linalg.norm(P_cg_prime)
-    # L'espressione per P_cg era corretta per la trasformazione da rotvec a quaternion in una forma specifica.
-    # Tuttavia, per ricostruire la matrice di rotazione, usiamo direttamente P_cg_prime come vettore di rotazione.
-    R_x = Rotation.from_rotvec(P_cg_prime).as_matrix() # Usiamo P_cg_prime direttamente come rotvec
+    R_x = Rotation.from_rotvec(P_x).as_matrix()
 
-    # Tsai-Lenz: Risoluzione per la traslazione t_x (che è t_tool0^camera)
-    A_trans_list = [] # Rinominato per chiarezza, era A_trans nel tuo codice
-    B_trans_list = [] # Rinominato per chiarezza, era B_trans nel tuo codice
+    # =========================
+    # TRASLAZIONE
+    # =========================
+    A_trans_list = []
+    B_trans_list = []
 
     for i in range(M):
         for j in range(i + 1, M):
-            # Calcolo di A_ij = T_tool0_i^tool0_j (usiamo gli stessi di prima)
-            T_robot_pose_i = robot_poses[i]
-            T_robot_pose_j = robot_poses[j]
-            A_ij = np.linalg.inv(T_robot_pose_i) @ T_robot_pose_j
-            t_a_ij = A_ij[:3, 3]
 
-            # Calcolo di B_ij = T_camera_j^camera_i (usiamo gli stessi di prima)
-            T_marker_pose_i = marker_poses[i]
-            T_marker_pose_j = marker_poses[j]
-            B_ij = np.linalg.inv(T_marker_pose_j) @ T_marker_pose_i
-            t_b_ij = B_ij[:3, 3]
+            A_ij = np.linalg.inv(robot_poses[i]) @ robot_poses[j]
+            B_ij = np.linalg.inv(marker_poses[i]) @ marker_poses[j]
 
-            A_trans_list.append(R_a_ij - np.eye(3)) # R_a_ij dovrebbe essere la rotazione da A_ij
-            B_trans_list.append(R_x @ t_b_ij - t_a_ij)
-            
+            R_a = A_ij[:3, :3]   # ✔ FIX BUG
+            t_a = A_ij[:3, 3]
+            t_b = B_ij[:3, 3]
+
+            A_trans_list.append(R_a - np.eye(3))
+            B_trans_list.append(R_x @ t_b - t_a)
+
     A_trans = np.vstack(A_trans_list)
     B_trans = np.concatenate(B_trans_list)
 
-    # Risolviamo per la traslazione
-    try:
-        t_x = np.linalg.solve(A_trans.T @ A_trans, A_trans.T @ B_trans)
-    except np.linalg.LinAlgError:
-        print("Errore di soluzione lineare per la traslazione. Dati insufficienti o mal condizionati.")
-        return None
+    t_x, *_ = np.linalg.lstsq(A_trans, B_trans, rcond=None)
 
-    # Componiamo la matrice di trasformazione finale T_X (che è T_tool0^camera)
+    # =========================
+    # MATRICE FINALE
+    # =========================
     T_x = np.eye(4)
     T_x[:3, :3] = R_x
     T_x[:3, 3] = t_x
-    
+
     return T_x
 
 
