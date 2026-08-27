@@ -1,9 +1,13 @@
 import rclpy
 from rclpy.node import Node
+from rclpy.time import Time
 import numpy as np
 from scipy.spatial.transform import Rotation
 from geometry_msgs.msg import PoseStamped, TransformStamped
 from std_srvs.srv import Empty
+from tf2_ros import LookupException, ConnectivityException, ExtrapolationException
+from tf2_ros.buffer import Buffer
+from tf2_ros.transform_listener import TransformListener
 from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
 import yaml
 import os
@@ -20,6 +24,23 @@ def skew(v):
         [v[2], 0, -v[0]],
         [-v[1], v[0], 0]
     ])
+
+def modified_rodrigues_vector(R):
+    """
+    Vettore 2*sin(theta/2)*asse richiesto dalla formula di Tsai-Lenz/Park-Martin
+    (skew(Pa+Pb) @ Px = Pb - Pa). NON è il rotation vector "grezzo" theta*asse
+    (scipy .as_rotvec()): per angoli piccoli le due forme coincidono quasi, ma
+    divergono sempre più al crescere dell'angolo (es. a 180° vale 2 invece di
+    pi), introducendo un bias sistematico nella traslazione stimata proprio
+    quando si usano le rotazioni ampie che rendono la calibrazione ben
+    condizionata.
+    """
+    rotvec = Rotation.from_matrix(R).as_rotvec()
+    theta = np.linalg.norm(rotvec)
+    if theta < 1e-8:
+        return rotvec
+    axis = rotvec / theta
+    return 2 * np.sin(theta / 2) * axis
 
 def hand_eye_calibration(robot_poses, marker_poses):
     """
@@ -45,23 +66,39 @@ def hand_eye_calibration(robot_poses, marker_poses):
 
             A_ij = np.linalg.inv(robot_poses[i]) @ robot_poses[j]
 
-            # ⚠️ VERSIONE CONSIGLIATA
-            B_ij = np.linalg.inv(marker_poses[i]) @ marker_poses[j]
+            # A_ij = inv(G_i) @ G_j; per AX=XB serve B_ij = M_i @ inv(M_j)
+            # (accoppiamento consistente con A_ij), non inv(M_i) @ M_j.
+            B_ij = marker_poses[i] @ np.linalg.inv(marker_poses[j])
 
             R_a = A_ij[:3, :3]
             R_b = B_ij[:3, :3]
 
-            P_a = Rotation.from_matrix(R_a).as_rotvec()
-            P_b = Rotation.from_matrix(R_b).as_rotvec()
+            P_a = modified_rodrigues_vector(R_a)
+            P_b = modified_rodrigues_vector(R_b)
 
             A_rot_list.append(skew(P_a + P_b))
-            B_rot_list.append(P_b - P_a)
+            # Fattore 2: dalla derivazione via quaternioni di R_a@R_x=R_x@R_b,
+            # skew(Pa+Pb)@Px = 2*cos(theta_x/2)*(Pb-Pa) con Px=2*sin(theta_x/2)*asse.
+            # Dividendo per cos(theta_x/2) l'incognita diventa Px'=2*tan(theta_x/2)*asse
+            # e l'equazione lineare risolvibile è skew(Pa+Pb)@Px' = 2*(Pb-Pa).
+            B_rot_list.append(2 * (P_b - P_a))
 
     A_rot = np.vstack(A_rot_list)
     B_rot = np.concatenate(B_rot_list)
 
     # ✔ soluzione robusta
-    P_x, *_ = np.linalg.lstsq(A_rot, B_rot, rcond=None)
+    P_x_prime, *_ = np.linalg.lstsq(A_rot, B_rot, rcond=None)
+
+    # P_x_prime è nella forma 2*tan(theta/2)*asse (non 2*sin(theta/2)*asse come
+    # Pa/Pb): va riportata a un vettore di rotazione standard theta*asse prima
+    # di costruire R_x, altrimenti l'angolo di R_x risulta sbagliato.
+    # |P_x_prime| = 2*tan(theta/2)  =>  theta = 2*arctan(|P_x_prime|/2)
+    norm_px_prime = np.linalg.norm(P_x_prime)
+    if norm_px_prime < 1e-8:
+        P_x = P_x_prime
+    else:
+        theta_x = 2 * np.arctan(norm_px_prime / 2)
+        P_x = (theta_x / norm_px_prime) * P_x_prime
 
     R_x = Rotation.from_rotvec(P_x).as_matrix()
 
@@ -75,7 +112,7 @@ def hand_eye_calibration(robot_poses, marker_poses):
         for j in range(i + 1, M):
 
             A_ij = np.linalg.inv(robot_poses[i]) @ robot_poses[j]
-            B_ij = np.linalg.inv(marker_poses[i]) @ marker_poses[j]
+            B_ij = marker_poses[i] @ np.linalg.inv(marker_poses[j])
 
             R_a = A_ij[:3, :3]   # ✔ FIX BUG
             t_a = A_ij[:3, 3]
@@ -109,6 +146,15 @@ def pose_to_matrix(pose):
     transform_matrix[:3, :3] = rotation_matrix
     transform_matrix[:3, 3] = position
     return transform_matrix
+
+def transform_to_matrix(transform):
+    """Converte un messaggio geometry_msgs/Transform in una matrice 4x4 di NumPy."""
+    t = transform.translation
+    q = transform.rotation
+    matrix = np.eye(4)
+    matrix[:3, :3] = Rotation.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
+    matrix[:3, 3] = [t.x, t.y, t.z]
+    return matrix
 
 def matrix_to_transform_stamped(matrix, stamp, frame_id, child_frame_id):
     """Converte una matrice 4x4 in un messaggio TransformStamped."""
@@ -202,9 +248,33 @@ class HandEyeCalibratorNode(Node):
         # Broadcaster per pubblicare il risultato finale
         self.tf_static_broadcaster = StaticTransformBroadcaster(self)
 
-        # Subscribers #d a modifcare
+        # Buffer/listener per correggere la TF finale rispetto alla radice
+        # dell'albero della camera (vedi camera_root_frame più sotto).
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+
+        # Frame verso cui pubblicare la TF calibrata: DEVE essere la radice
+        # dell'albero TF della camera (nessun altro genitore pubblicato altrove),
+        # altrimenti si crea un secondo genitore per lo stesso frame e l'albero TF
+        # si spacca in due tronconi scollegati. Il nodo aruco pubblica la posa del
+        # marker nel frame ottico (es. camera_color_optical_frame), che ha già un
+        # genitore pubblicato da realsense2_camera (camera_link -> ... -> optical):
+        # qui si corregge la trasformazione calcolata per quell'offset noto, così
+        # da poter agganciare la TF a camera_root_frame invece che al frame ottico.
+        self.declare_parameter('camera_root_frame', 'camera_link')
+        self.camera_root_frame = self.get_parameter('camera_root_frame').value
+
+        # Nome del topic della posa FK e del frame EE: configurabili perché
+        # cambiano da robot a robot (es. /ur10e_fk_pose + tool0 per UR10e,
+        # /fk_pose + panda_hand_tcp per il Franka FR3 reale, vedi fr3_real.yaml).
+        self.declare_parameter('robot_pose_topic', '/ur10e_fk_pose')
+        self.declare_parameter('ee_frame_id', 'tool0')
+        robot_pose_topic = self.get_parameter('robot_pose_topic').value
+        self.ee_frame_id = self.get_parameter('ee_frame_id').value
+
+        # Subscribers
         self.robot_pose_sub = self.create_subscription(
-            PoseStamped, '/ur10e_fk_pose', self.robot_pose_callback, 10)
+            PoseStamped, robot_pose_topic, self.robot_pose_callback, 10)
         self.marker_pose_sub = self.create_subscription(
             PoseStamped, '/aruco_single/pose', self.marker_pose_callback, 10)
             
@@ -249,14 +319,39 @@ class HandEyeCalibratorNode(Node):
         if T_EE_to_cam is not None:
             self.get_logger().info("Calibrazione completata con successo!")
             self.get_logger().info(f"Matrice di trasformazione (End-Effector -> Camera):\n{T_EE_to_cam}")
-            
+
+            # T_EE_to_cam è espressa rispetto al frame ottico da cui aruco legge
+            # la posa del marker (es. camera_color_optical_frame). Quel frame ha
+            # già un genitore pubblicato da realsense2_camera (camera_link -> ...),
+            # quindi pubblicare la TF calibrata direttamente su di esso gli darebbe
+            # un secondo genitore e spaccherebbe l'albero TF in due tronconi
+            # scollegati. Si corregge la matrice per l'offset noto e si pubblica
+            # verso camera_root_frame (radice dell'albero della camera) invece.
+            camera_optical_frame = self.latest_marker_pose.header.frame_id
+            child_frame_id = camera_optical_frame
+            T_EE_to_child = T_EE_to_cam
+
+            if camera_optical_frame != self.camera_root_frame:
+                try:
+                    tf_root_to_optical = self.tf_buffer.lookup_transform(
+                        self.camera_root_frame, camera_optical_frame, Time())
+                    T_root_to_optical = transform_to_matrix(tf_root_to_optical.transform)
+                    T_EE_to_child = T_EE_to_cam @ np.linalg.inv(T_root_to_optical)
+                    child_frame_id = self.camera_root_frame
+                except (LookupException, ConnectivityException, ExtrapolationException) as e:
+                    self.get_logger().warn(
+                        f"Impossibile correggere la TF verso '{self.camera_root_frame}' "
+                        f"({e}); pubblico direttamente su '{camera_optical_frame}' "
+                        "(attenzione: potrebbe creare un albero TF scollegato se "
+                        "quel frame ha già un genitore pubblicato altrove)."
+                    )
+
             # Pubblica la trasformazione come TF statica
             transform_stamped = matrix_to_transform_stamped(
-                T_EE_to_cam,
+                T_EE_to_child,
                 self.get_clock().now().to_msg(),
-                'tool0',  # Assicurati che questo sia il frame corretto del tuo EE
-                'camera_color_optical_frame' # E il frame della camera
-
+                self.ee_frame_id,
+                child_frame_id
             )
 
             self.tf_static_broadcaster.sendTransform(transform_stamped)
