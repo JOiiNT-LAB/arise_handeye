@@ -58,7 +58,7 @@ ArUco marker detector (adjust `marker_size`/`marker_id` to your printed marker):
 ros2 launch aruco_ros single.launch.py \
   image_topic:=/camera/camera/color/image_raw \
   camera_info_topic:=/camera/camera/color/camera_info \
-  marker_size:=0.15 marker_id:=257 camera_frame:=camera_color_optical_frame
+  marker_size:=0.15 marker_id:=26 camera_frame:=camera_color_optical_frame
 ```
 
 ### Calibration process
@@ -90,8 +90,39 @@ The node runs the Hand-Eye calibration algorithm. On success it logs the resulti
  [E.EEE F.FFF G.GGG H.HHH]
  [0.000 0.000 0.000 1.000]]
 [INFO] [hand_eye_calibrator_python]: Transform published on /tf_static.
-[INFO] [hand_eye_calibrator_python]: Captured poses reset.
 ```
+
+#### Captured poses are kept, not reset
+Running `/calibrate` does **not** clear the captured poses: they accumulate for
+the lifetime of the node. This is deliberate - if the result doesn't look right
+you can keep capturing more poses and call `/calibrate` again, and the new solve
+uses the previous poses *plus* the new ones, instead of starting over.
+
+The flip side: **restarting the node loses every captured pose**, and there is no
+way to drop a single bad capture - to start from a clean set, restart the node.
+
+#### Capture quality guard
+`take_pose_callback` pairs the latest robot pose message with the latest marker
+pose message *without* synchronizing their timestamps. With the arm at rest this
+is fine, but capturing while the arm is still moving or settling pairs the
+current arm pose with a marker detection that is several hundred milliseconds
+old (image pipeline latency), which silently misplaces that capture by
+centimetres - and a few such captures are enough to ruin the whole calibration.
+
+The node therefore refuses to capture unless the arm has been still and the
+marker detection is fresh, logging the reason instead of storing a bad pose:
+
+```
+[WARN] POSA NON CATTURATA: il braccio si sta ancora muovendo (12.4 mm negli
+       ultimi 1.0 s, tolleranza 1.5 mm): fermalo e riprova. (Catture valide finora: 7)
+```
+
+| Parameter | Default | Description |
+|---|---|---|
+| `require_still` | `true` | Set to `false` to disable the guard entirely. |
+| `still_window_s` | `1.0` | How long the arm must have been still. |
+| `still_tolerance_m` | `0.0015` | Max end-effector movement allowed within that window. |
+| `marker_max_age_s` | `0.5` | Max age of the latest marker detection. |
 
 #### Saving to YAML (dual save)
 The transform is saved to two locations:

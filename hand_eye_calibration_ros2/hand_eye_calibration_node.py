@@ -11,6 +11,8 @@ from tf2_ros.transform_listener import TransformListener
 from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
 import yaml
 import os
+import time
+from collections import deque
 from ament_index_python.packages import get_package_share_directory # Necessario per trovare il percorso del pacchetto
 #prova
 def skew(v):
@@ -272,6 +274,30 @@ class HandEyeCalibratorNode(Node):
         robot_pose_topic = self.get_parameter('robot_pose_topic').value
         self.ee_frame_id = self.get_parameter('ee_frame_id').value
 
+        # ------------------------------------------------------------------
+        # Guardia sulla qualita' della cattura
+        # ------------------------------------------------------------------
+        # take_pose_callback accoppia l'ULTIMO messaggio di posa del braccio con
+        # l'ULTIMO messaggio di posa del marker, senza sincronizzare i timestamp.
+        # A braccio fermo va bene, ma se si cattura mentre il braccio si muove
+        # (o si sta ancora assestando) la rilevazione del marker e' vecchia di
+        # centinaia di ms per via della latenza della pipeline immagine: la
+        # coppia risulta disallineata di centimetri e poche catture cosi'
+        # rovinano l'intera calibrazione, senza nessun errore visibile.
+        # Qui la cattura viene rifiutata se il braccio non e' fermo o se la
+        # rilevazione del marker non e' fresca.
+        self.declare_parameter('require_still', True)
+        self.declare_parameter('still_window_s', 1.0)
+        self.declare_parameter('still_tolerance_m', 0.0015)
+        self.declare_parameter('marker_max_age_s', 0.5)
+        self.require_still = self.get_parameter('require_still').value
+        self.still_window_s = self.get_parameter('still_window_s').value
+        self.still_tolerance_m = self.get_parameter('still_tolerance_m').value
+        self.marker_max_age_s = self.get_parameter('marker_max_age_s').value
+
+        self._ee_history = deque(maxlen=200)
+        self._marker_rx_time = None
+
         # Subscribers
         self.robot_pose_sub = self.create_subscription(
             PoseStamped, robot_pose_topic, self.robot_pose_callback, 10)
@@ -289,21 +315,55 @@ class HandEyeCalibratorNode(Node):
 
     def robot_pose_callback(self, msg):
         self.latest_robot_pose = msg
+        p = msg.pose.position
+        self._ee_history.append((time.time(), np.array([p.x, p.y, p.z])))
 
     def marker_pose_callback(self, msg):
         self.latest_marker_pose = msg
+        self._marker_rx_time = time.time()
+
+    def _capture_blocked_reason(self):
+        """Perche' la cattura non e' affidabile adesso (None se va bene)."""
+        if not self.require_still:
+            return None
+
+        age = time.time() - (self._marker_rx_time or 0.0)
+        if age > self.marker_max_age_s:
+            return (f"il marker non e' visibile adesso (ultima rilevazione "
+                    f"{age:.1f} s fa, massimo {self.marker_max_age_s:.1f} s)")
+
+        recent = [p for (t, p) in self._ee_history
+                  if time.time() - t <= self.still_window_s]
+        if len(recent) < 5:
+            return (f"pochi dati sulla posa del braccio negli ultimi "
+                    f"{self.still_window_s:.1f} s: attendi un istante")
+
+        spread = max(float(np.linalg.norm(a - b)) for a in recent for b in recent)
+        if spread > self.still_tolerance_m:
+            return (f"il braccio si sta ancora muovendo ({spread * 1000:.1f} mm "
+                    f"negli ultimi {self.still_window_s:.1f} s, tolleranza "
+                    f"{self.still_tolerance_m * 1000:.1f} mm): fermalo e riprova")
+        return None
 
     def take_pose_callback(self, request, response):
-        if self.latest_robot_pose and self.latest_marker_pose:
-            robot_mat = pose_to_matrix(self.latest_robot_pose.pose)
-            marker_mat = pose_to_matrix(self.latest_marker_pose.pose)
-            
-            self.robot_poses_mat.append(robot_mat)
-            self.marker_poses_mat.append(marker_mat)
-            
-            self.get_logger().info(f"Pose #{len(self.robot_poses_mat)} catturata con successo.")
-        else:
+        if not (self.latest_robot_pose and self.latest_marker_pose):
             self.get_logger().warn("Impossibile catturare la posa: uno o entrambi i topic non hanno ancora pubblicato dati.")
+            return response
+
+        blocked = self._capture_blocked_reason()
+        if blocked is not None:
+            self.get_logger().warn(
+                f"POSA NON CATTURATA: {blocked}. "
+                f"(Catture valide finora: {len(self.robot_poses_mat)})")
+            return response
+
+        robot_mat = pose_to_matrix(self.latest_robot_pose.pose)
+        marker_mat = pose_to_matrix(self.latest_marker_pose.pose)
+
+        self.robot_poses_mat.append(robot_mat)
+        self.marker_poses_mat.append(marker_mat)
+
+        self.get_logger().info(f"Pose #{len(self.robot_poses_mat)} catturata con successo.")
         return response
 
     def calibrate_callback(self, request, response):
