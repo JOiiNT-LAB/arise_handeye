@@ -266,10 +266,10 @@ class HandEyeCalibratorNode(Node):
         self.declare_parameter('camera_root_frame', 'camera_link')
         self.camera_root_frame = self.get_parameter('camera_root_frame').value
 
-        # Nome del topic della posa FK e del frame EE: configurabili perché
-        # cambiano da robot a robot (es. /ur10e_fk_pose + tool0 per UR10e,
-        # /fk_pose + panda_hand_tcp per il Franka FR3 reale, vedi fr3_real.yaml).
-        self.declare_parameter('robot_pose_topic', '/ur10e_fk_pose')
+        # FK pose topic and end-effector frame, configurable because the frame changes
+        # per robot: generic_arm_controller publishes /fk_pose for every robot, the frame
+        # is the profile's end_effector_frame (tool0 on UR10e, panda_link8 on the real FR3).
+        self.declare_parameter('robot_pose_topic', '/fk_pose')
         self.declare_parameter('ee_frame_id', 'tool0')
         robot_pose_topic = self.get_parameter('robot_pose_topic').value
         self.ee_frame_id = self.get_parameter('ee_frame_id').value

@@ -13,7 +13,7 @@ The node subscribes to the robot end-effector pose and the marker pose, offers s
 ```bash
 mkdir -p ~/ros2_ws/src
 cd ~/ros2_ws/src
-git clone <YOUR_REPOSITORY_URL> hand_eye_calibration_pkg # replace with the actual URL
+git clone git@github.com:JOiiNT-LAB/handeye_ros2.git
 ```
 
 ```bash
@@ -32,7 +32,7 @@ The node is robot-agnostic - the frames that differ between setups are exposed a
 
 | Parameter | Default | Description |
 |---|---|---|
-| `robot_pose_topic` | `/ur10e_fk_pose` | `geometry_msgs/PoseStamped` topic publishing the end-effector pose in the robot base frame. |
+| `robot_pose_topic` | `/fk_pose` | `geometry_msgs/PoseStamped` topic publishing the end-effector pose in the robot base frame. |
 | `ee_frame_id` | `tool0` | Frame id used as the parent of the published calibration TF - must be a frame that actually exists in the live TF tree published by your robot (check with `ros2 run tf2_ros tf2_echo <base_frame> <ee_frame_id>` before calibrating). |
 | `camera_root_frame` | `camera_link` | Frame the calibration TF is published against (see below) - should be the root of the camera driver's own static TF tree. |
 
@@ -127,5 +127,10 @@ marker detection is fresh, logging the reason instead of storing a bad pose:
 #### Saving to YAML (dual save)
 The transform is saved to two locations:
 
-- **Package share directory**: `install/<your_package_name>/share/<your_package_name>/config/hand_eye_calibration_pkg_share.yaml` - convenient for distributing the package.
+- **Package share directory**: `install/hand_eye_calibration_ros2/share/hand_eye_calibration_ros2/config/hand_eye_calibration_pkg_share.yaml` - convenient for distributing the package.
 - **Workspace `calibration_results` directory**: `~/ros2_ws/calibration_results/hand_eye_calibration_ws_results.yaml` (assuming your workspace is `~/ros2_ws`) - convenient for direct access and debugging.
+
+Neither file is read by anything automatically. In the
+[`ros2_arise_vulcanexus`](https://github.com/JOiiNT-LAB/ros2_arise_vulcanexus) workspace the
+result is checked and installed per robot with `generic_arm_controller`'s `evaluate_hand_eye` /
+`install_hand_eye` tools: see that workspace's `docs/hand-eye-calibration.md`.
