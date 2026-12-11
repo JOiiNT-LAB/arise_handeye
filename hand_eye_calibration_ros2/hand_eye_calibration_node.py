@@ -306,10 +306,14 @@ class HandEyeCalibratorNode(Node):
         self.declare_parameter('require_still', True)
         self.declare_parameter('still_window_s', 1.0)
         self.declare_parameter('still_tolerance_m', 0.0015)
+        # Turning J7 alone moves the flange by ~0 mm but the camera view a lot: ~0.3 deg
+        # shifts a marker 30 cm away by about the same 1.5 mm.
+        self.declare_parameter('still_tolerance_deg', 0.3)
         self.declare_parameter('marker_max_age_s', 0.5)
         self.require_still = self.get_parameter('require_still').value
         self.still_window_s = self.get_parameter('still_window_s').value
         self.still_tolerance_m = self.get_parameter('still_tolerance_m').value
+        self.still_tolerance_deg = self.get_parameter('still_tolerance_deg').value
         self.marker_max_age_s = self.get_parameter('marker_max_age_s').value
 
         self._ee_history = deque(maxlen=200)
@@ -332,8 +336,9 @@ class HandEyeCalibratorNode(Node):
 
     def robot_pose_callback(self, msg):
         self.latest_robot_pose = msg
-        p = msg.pose.position
-        self._ee_history.append((time.time(), np.array([p.x, p.y, p.z])))
+        p, q = msg.pose.position, msg.pose.orientation
+        self._ee_history.append((time.time(), np.array([p.x, p.y, p.z]),
+                                 np.array([q.x, q.y, q.z, q.w])))
 
     def marker_pose_callback(self, msg):
         self.latest_marker_pose = msg
@@ -349,17 +354,24 @@ class HandEyeCalibratorNode(Node):
             return (f"il marker non e' visibile adesso (ultima rilevazione "
                     f"{age:.1f} s fa, massimo {self.marker_max_age_s:.1f} s)")
 
-        recent = [p for (t, p) in self._ee_history
+        recent = [(p, q) for (t, p, q) in self._ee_history
                   if time.time() - t <= self.still_window_s]
         if len(recent) < 5:
             return (f"pochi dati sulla posa del braccio negli ultimi "
                     f"{self.still_window_s:.1f} s: attendi un istante")
 
-        spread = max(float(np.linalg.norm(a - b)) for a in recent for b in recent)
+        spread = max(float(np.linalg.norm(a - b)) for a, _ in recent for b, _ in recent)
         if spread > self.still_tolerance_m:
             return (f"il braccio si sta ancora muovendo ({spread * 1000:.1f} mm "
                     f"negli ultimi {self.still_window_s:.1f} s, tolleranza "
                     f"{self.still_tolerance_m * 1000:.1f} mm): fermalo e riprova")
+        # Angle between two unit quaternions: 2 * acos(|q1 . q2|).
+        dots = [abs(float(np.dot(a, b))) for _, a in recent for _, b in recent]
+        turn = float(np.degrees(2.0 * np.arccos(min(1.0, min(dots)))))
+        if turn > self.still_tolerance_deg:
+            return (f"the arm is still turning ({turn:.2f} deg in the last "
+                    f"{self.still_window_s:.1f} s, tolerance {self.still_tolerance_deg:.1f} "
+                    f"deg): stop it and retry")
         return None
 
     def take_pose_callback(self, request, response):

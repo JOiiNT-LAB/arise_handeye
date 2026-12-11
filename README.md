@@ -127,6 +127,7 @@ marker detection is fresh, logging the reason instead of storing a bad pose:
 | `require_still` | `true` | Set to `false` to disable the guard entirely. |
 | `still_window_s` | `1.0` | How long the arm must have been still. |
 | `still_tolerance_m` | `0.0015` | Max end-effector movement allowed within that window. |
+| `still_tolerance_deg` | `0.3` | Max end-effector rotation allowed within that window (a J7 turn barely moves the flange). |
 | `marker_max_age_s` | `0.5` | Max age of the latest marker detection. |
 
 #### Saving to YAML (dual save)
