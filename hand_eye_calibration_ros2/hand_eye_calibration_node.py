@@ -44,6 +44,12 @@ def modified_rodrigues_vector(R):
     axis = rotvec / theta
     return 2 * np.sin(theta / 2) * axis
 
+# Smallest/largest singular value of the translation system. Rotations all about (nearly)
+# one axis leave the translation along it unobservable: lstsq still answers, ~11 cm off in a
+# synthetic test, and it was logged as a success. Varied poses give 0.5 and more.
+MIN_ROTATION_SPREAD = 0.2
+
+
 def hand_eye_calibration(robot_poses, marker_poses):
     """
     Calibrazione Hand-Eye AX = XB
@@ -125,6 +131,13 @@ def hand_eye_calibration(robot_poses, marker_poses):
 
     A_trans = np.vstack(A_trans_list)
     B_trans = np.concatenate(B_trans_list)
+
+    s = np.linalg.svd(A_trans, compute_uv=False)
+    if s[-1] < MIN_ROTATION_SPREAD * s[0]:
+        raise ValueError(
+            f"pose troppo simili: le rotazioni sono quasi tutte attorno allo stesso asse "
+            f"(indice {s[-1] / s[0]:.2f} < {MIN_ROTATION_SPREAD}). Aggiungi pose ruotate "
+            f"anche attorno ad altri assi (inclina il polso, non solo il giunto 7).")
 
     t_x, *_ = np.linalg.lstsq(A_trans, B_trans, rcond=None)
 
@@ -378,7 +391,11 @@ class HandEyeCalibratorNode(Node):
             return response
             
         # Esegui la calibrazione
-        T_EE_to_cam = hand_eye_calibration(self.robot_poses_mat, self.marker_poses_mat)
+        try:
+            T_EE_to_cam = hand_eye_calibration(self.robot_poses_mat, self.marker_poses_mat)
+        except ValueError as e:
+            self.get_logger().error(f"Calibrazione rifiutata: {e}")
+            return response
         
         if T_EE_to_cam is not None:
             self.get_logger().info("Calibrazione completata con successo!")

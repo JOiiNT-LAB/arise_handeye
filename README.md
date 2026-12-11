@@ -93,6 +93,10 @@ The node runs the Hand-Eye calibration algorithm. On success it logs the resulti
 [INFO] [hand_eye_calibrator_python]: Transform published on /tf_static.   (only with publish_tf:=true)
 ```
 
+If the captured rotations are almost all about one axis (for example only the last joint
+turned), `/calibrate` refuses with `Calibrazione rifiutata: pose troppo simili...`: the offset
+along that axis cannot be measured. Capture more poses with the wrist tilted.
+
 #### Captured poses are kept, not reset
 Running `/calibrate` does **not** clear the captured poses: they accumulate for
 the lifetime of the node. This is deliberate - if the result doesn't look right
