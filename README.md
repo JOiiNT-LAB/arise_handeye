@@ -1,7 +1,7 @@
 ## ROS 2 Hand-Eye Calibration Package
 This ROS 2 package provides a Python node that performs Hand-Eye calibration (AX=XB method) using the Tsai-Lenz algorithm. It determines the fixed transform between a robot's end-effector and a camera mounted on it (eye-in-hand).
 
-The node subscribes to the robot end-effector pose and the marker pose, offers services to capture poses and to run the calibration itself, and publishes the result as a static TF2 transform.
+The node subscribes to the robot end-effector pose and the marker pose, offers services to capture poses and to run the calibration itself, and writes the result to a YAML file (and, with `publish_tf:=true`, publishes it as a static TF2 transform).
 
 ### Requirements
 - ROS 2 (Humble Hawksbill or later recommended)
@@ -35,6 +35,7 @@ The node is robot-agnostic - the frames that differ between setups are exposed a
 | `robot_pose_topic` | `/fk_pose` | `geometry_msgs/PoseStamped` topic publishing the end-effector pose in the robot base frame. |
 | `ee_frame_id` | `tool0` | Frame id used as the parent of the published calibration TF - must be a frame that actually exists in the live TF tree published by your robot (check with `ros2 run tf2_ros tf2_echo <base_frame> <ee_frame_id>` before calibrating). |
 | `camera_root_frame` | `camera_link` | Frame the calibration TF is published against (see below) - should be the root of the camera driver's own static TF tree. |
+| `publish_tf` | `false` | Also publish the result on `/tf_static`. Leave it off when another node already publishes the calibration in use (e.g. from a reviewed YAML): the new result would replace it in every running node before anyone checked it. |
 
 Example for a robot whose FK node publishes `/fk_pose` and whose reachable end-effector frame is `panda_link8`:
 ```bash
@@ -80,7 +81,7 @@ Once enough poses are captured, run:
 ```bash
 ros2 service call /calibrate std_srvs/srv/Empty {}
 ```
-The node runs the Hand-Eye calibration algorithm. On success it logs the resulting transformation matrix (end-effector -> camera) and publishes it as a static TF2 transform (`ee_frame_id` -> `camera_root_frame`, see above):
+The node runs the Hand-Eye calibration algorithm. On success it logs the resulting transformation matrix (end-effector -> camera) and saves it to YAML; with `publish_tf:=true` it also publishes it as a static TF2 transform (`ee_frame_id` -> `camera_root_frame`, see above):
 
 ```
 [INFO] [hand_eye_calibrator_python]: Calibration completed successfully!
@@ -89,7 +90,7 @@ The node runs the Hand-Eye calibration algorithm. On success it logs the resulti
  [A.AAA B.BBB C.CCC D.DDD]
  [E.EEE F.FFF G.GGG H.HHH]
  [0.000 0.000 0.000 1.000]]
-[INFO] [hand_eye_calibrator_python]: Transform published on /tf_static.
+[INFO] [hand_eye_calibrator_python]: Transform published on /tf_static.   (only with publish_tf:=true)
 ```
 
 #### Captured poses are kept, not reset

@@ -264,6 +264,10 @@ class HandEyeCalibratorNode(Node):
         # qui si corregge la trasformazione calcolata per quell'offset noto, così
         # da poter agganciare la TF a camera_root_frame invece che al frame ottico.
         self.declare_parameter('camera_root_frame', 'camera_link')
+        # Off by default: a stack that already publishes the installed calibration would
+        # have it silently replaced by this unreviewed result in every running node.
+        self.declare_parameter('publish_tf', False)
+        self.publish_tf = self.get_parameter('publish_tf').value
         self.camera_root_frame = self.get_parameter('camera_root_frame').value
 
         # FK pose topic and end-effector frame, configurable because the frame changes
@@ -414,11 +418,14 @@ class HandEyeCalibratorNode(Node):
                 child_frame_id
             )
 
-            self.tf_static_broadcaster.sendTransform(transform_stamped)
-                        # --- AGGIUNGI QUI IL SALVATAGGIO SU FILE YAML ---
             save_calibration_to_yaml(transform_stamped, self)
-            # ------------------------------------------------
-            self.get_logger().info("Trasformazione pubblicata su /tf_static.")
+            if self.publish_tf:
+                self.tf_static_broadcaster.sendTransform(transform_stamped)
+                self.get_logger().info("Trasformazione pubblicata su /tf_static.")
+            else:
+                self.get_logger().info(
+                    "Trasformazione NON pubblicata su /tf_static (publish_tf:=false): "
+                    "e' solo nel file YAML finche' non viene installata.")
         else:
             self.get_logger().error("La funzione di calibrazione non ha restituito un risultato.")
             
