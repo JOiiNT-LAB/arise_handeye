@@ -1,3 +1,8 @@
+# handeye_ros2
+
+## Overview
+ament_python package `hand_eye_calibration_ros2` containing a single hand-eye calibration node.
+
 ## ROS 2 Hand-Eye Calibration Package
 This ROS 2 package provides a Python node that performs Hand-Eye calibration (AX=XB method) using the Tsai-Lenz algorithm. It determines the fixed transform between a robot's end-effector and a camera mounted on it (eye-in-hand).
 
@@ -81,7 +86,7 @@ Once enough poses are captured, run:
 ```bash
 ros2 service call /calibrate std_srvs/srv/Empty {}
 ```
-The node runs the Hand-Eye calibration algorithm. On success it logs the resulting transformation matrix (end-effector -> camera) and saves it to YAML; with `publish_tf:=true` it also publishes it as a static TF2 transform (`ee_frame_id` -> `camera_root_frame`, see above):
+The node runs the Hand-Eye calibration algorithm. On success it logs the resulting transformation matrix (end-effector -> camera) and saves it to YAML; with `publish_tf:=true` it also publishes it as a static TF2 transform (`ee_frame_id` -> `camera_root_frame`, see above). The real log messages are in Italian; the lines below are translated examples:
 
 ```
 [INFO] [hand_eye_calibrator_python]: Calibration completed successfully!
@@ -140,3 +145,18 @@ Neither file is read by anything automatically. In the
 [`ros2_arise_vulcanexus`](https://github.com/JOiiNT-LAB/ros2_arise_vulcanexus) workspace the
 result is checked and installed per robot with `generic_arm_controller`'s `evaluate_hand_eye` /
 `install_hand_eye` tools: see that workspace's `docs/hand-eye-calibration.md`.
+
+## Interface
+- Package `hand_eye_calibration_ros2` (ament_python) with console script `hand_eye_calibration_node` [setup.py:entry_points].
+- Node, services, topics and parameters: see [`./hand_eye_calibration_ros2/README.md`](./hand_eye_calibration_ros2/README.md).
+
+## Invariants
+- `package.xml` declares `rclpy`, `geometry_msgs`, `sensor_msgs`, `tf2_ros`; the node also imports `std_srvs`, `numpy`, `scipy`, `yaml` and `ament_index_python`, which are not declared there [package.xml, hand_eye_calibration_ros2/hand_eye_calibration_node.py:imports].
+- `package.xml` and `setup.py` still carry `TODO` description and license placeholders [package.xml:description, license; setup.py:description, license].
+- `setup.py` installs only the ament resource marker and `package.xml`; no `config/` directory is installed [setup.py:data_files].
+
+## Side Effects
+- Running the node writes YAML files and can publish `/tf_static`; see [`./hand_eye_calibration_ros2/README.md`](./hand_eye_calibration_ros2/README.md).
+
+## Verification
+- Run: `colcon test --packages-select hand_eye_calibration_ros2` (not run here). Tests: `test/test_hand_eye_solver.py`, plus ament `test_flake8.py`, `test_pep257.py`, `test_copyright.py`.
