@@ -31,7 +31,7 @@ ros2 topic echo /hand_eye_auto_calibrator/status
 
 RViz opens with it (`rviz:=false` to skip): robot, planned poses (yellow), captured poses
 (green), the marker, and the camera image with the marker outlined and the current status
-written on it (`/hand_eye_auto_calibrator/view`). On the real FR3 the robot model is built
+written on it (`/hand_eye/view`, the same view as the manual mode). On the real FR3 the robot model is built
 locally from `franka_description_panda_legacy` (the robot's own `/robot_description` points to
 meshes missing on this machine); without that package the view just has no robot model.
 
@@ -42,13 +42,21 @@ motion is cancelled (`/ik_cancel`) and the arm stays where it is.
 What happens:
 1. **Find the marker.** If it is not in view, the camera tilts in place on two rings (12 directions,
    up to `search_tilt_deg`) until it sees it.
-2. **Plan.** Up to `num_poses` camera poses on a cap around the marker, all looking at it: tilted
-   up to `max_tilt_deg`, rolled up to `max_roll_deg`, closer and farther by `distance_jitter_m`.
-   Rotations about three axes are what the solver needs. A pose outside the safety box has its
-   tilt reduced until it fits, or is left out.
-3. **Capture.** At each pose: wait until the arm is still, average `samples_per_pose` detections.
+2. **Round 1, no camera estimate needed.** Six small turns of the flange in place (± about its
+   x, y, z axes). The angle comes from the room the marker has in the image now (from
+   `camera_info` and `marker_size`), so a marker seen at the start stays fully in view even if
+   the camera estimate is wrong. Start with the marker near the image centre, not filling it.
+   Their rough solution aims round 2.
+3. **Rounds 2 and 3, plan.** Round 2: `num_poses / 3` poses at 40 % of the tilt, roll and
+   distance below, aimed with the round-1 solution; round 3: `num_poses` full-size poses, aimed
+   with the solution of rounds 1 + 2. Up to `num_poses` camera poses on a cap around the marker, all looking at
+   it: tilted up to `max_tilt_deg`, rolled up to `max_roll_deg`, closer and farther by
+   `distance_jitter_m`. Rotations about three axes are what the solver needs. A pose outside the
+   safety box, or that would put a marker corner within `image_margin_px` of the image border,
+   has its tilt reduced until it fits, or is left out.
+4. **Capture.** At each pose: wait until the arm is still, average `samples_per_pose` detections.
    A pose the arm cannot reach or where the marker is lost is skipped and reported.
-4. **Solve and judge.** Tsai-Lenz, refined by least squares on "the marker does not move",
+5. **Solve and judge.** Tsai-Lenz, refined by least squares on "the marker does not move",
    captures far from the others (outliers) dropped. PASS if the marker moves at most
    `max_spread_mm` on every axis in the base frame. Then back to the start pose.
 
@@ -78,13 +86,19 @@ controller's (`trajectory_duration`, `max_joint_speed` in its robot profile).
 
 ```bash
 ros2 launch hand_eye_calibration_ros2 hand_eye.launch.py robot:=fr3_real mode:=manual
-# at each pose: move the arm, let it stop, marker in view, then
-ros2 service call /calibration_take_pose std_srvs/srv/Trigger
-# at least 3 poses, with the wrist tilted in different directions (not only the last joint); then
-ros2 service call /calibrate std_srvs/srv/Trigger
 ```
 
-Every service answers with what happened. A capture is refused while the arm moves or turns
+No commands needed: watch the camera view in RViz, where the status is written on the image.
+1. Move the arm by hand (teach mode) until the camera sees the whole marker.
+2. Hold it still: after ~1 s it says `capture n/15 taken`.
+3. Move to a new view, tilted 20-40 deg around a different axis (a view turned less than
+   `min_view_change_deg` from an earlier capture is not taken: it says which one), and hold still.
+4. From `target_poses` (15) captures on it solves by itself and shows `PASS`/`FAIL` with the
+   marker spread; every further view solves and saves again.
+
+The services still work (parameter `auto_capture: false` leaves only them): `/calibration_take_pose`
+captures now even a view close to an earlier one, `/calibrate` solves now (at least 3
+captures), `/calibration_reset` starts again. Every service answers with what happened. A capture is refused while the arm moves or turns
 (`still_*` parameters) or when the marker detection is older than `marker_max_age_s`: the arm
 and marker poses are paired by latest message, and a moving arm pairs with a detection a few
 hundred ms old. Captures are kept across `/calibrate` calls (add more and solve again);
@@ -106,14 +120,16 @@ Per robot in `config/<robot>.yaml` (`fr3_real`, `fr3`, `ur10e`): `robot`, `ee_fr
 | `still_window_s`, `still_tolerance_m`, `still_tolerance_deg` | 1.0, 0.0015, 0.3 | both | how still the arm must be |
 | `marker_max_age_s` | 0.5 | both | max age of the marker detection |
 | `require_still`, `publish_tf` | true, false | manual | capture guard on, TF off |
+| `auto_capture`, `min_view_change_deg`, `target_poses` | true, 10, 15 | manual | capture when still on a new view, solve from 15 captures |
 | `robot` | `''` | auto | profile name, for the install hint |
 | `initial_guess` | none | auto | ee → optical frame `[x y z qx qy qz qw]` if TF has no camera yet |
 | `num_poses`, `max_tilt_deg`, `max_roll_deg`, `distance_jitter_m` | 15, 30, 45, 0.05 | auto | the poses |
 | `search_tilt_deg` | 25 | auto | how far the search looks |
+| `camera_info_topic`, `marker_size`, `image_margin_px` | `/camera/camera/color/camera_info`, 0.15, 40 | auto | keep the whole marker in the image (set by the launch arguments) |
 | `max_offset_m`, `max_rotation_deg`, `min_z_m` | 0.15, 50, 0.10 | auto | limits around the start pose |
 | `workspace` | none | auto | box for flange and camera in the base frame `[x_min x_max y_min y_max z_min z_max]` |
 | `samples_per_pose`, `settle_timeout_s`, `move_timeout_s` | 5, 8, 30 | auto | capture timing |
-| `max_spread_mm` | 5.0 | auto | PASS limit |
+| `max_spread_mm` | 5.0 | both | PASS limit |
 | `dry_run`, `start_on_launch` | false, false | auto | |
 | `target_pose_topic`, `ik_result_topic`, `ik_reason_topic`, `ik_cancel_topic` | `/target_cartesian_pose`, `/ik_action_result`, `/ik_action_result_reason`, `/ik_cancel` | auto | the arm controller's interface |
 

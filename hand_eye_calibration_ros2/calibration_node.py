@@ -1,8 +1,13 @@
 """
 Manual hand-eye calibration: you move the arm, the node captures and solves.
 
-Services (std_srvs/Trigger, the response says what happened):
-  /calibration_take_pose  capture the current arm pose + marker pose
+Move the arm by hand (teach mode) and hold it still: with the marker in view and the view
+turned at least min_view_change_deg from every capture so far, it is captured by itself.
+From target_poses captures on, every capture solves and saves again. The status is written
+on the camera image (/hand_eye/view, shown in RViz).
+
+Services (std_srvs/Trigger, optional, the response says what happened):
+  /calibration_take_pose  capture now, even a view close to an earlier one
   /calibrate              solve with every capture so far and save the result
   /calibration_reset      drop every capture and start again
 
@@ -10,14 +15,19 @@ For the automatic version (the arm moves by itself) see auto_calibrator.py.
 """
 
 import os
+import textwrap
+from datetime import datetime
 
+import cv2
 import numpy as np
 import rclpy
 import yaml
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseArray, PoseStamped
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
+from sensor_msgs.msg import Image
 from std_srvs.srv import Trigger
 from tf2_ros import ConnectivityException, ExtrapolationException, LookupException
 from tf2_ros.buffer import Buffer
@@ -25,11 +35,44 @@ from tf2_ros.static_transform_broadcaster import StaticTransformBroadcaster
 from tf2_ros.transform_listener import TransformListener
 
 from hand_eye_calibration_ros2 import solver
-from hand_eye_calibration_ros2.quality import CaptureGuard
+from hand_eye_calibration_ros2.quality import CaptureGuard, is_new_view
 from hand_eye_calibration_ros2.transforms import (
-    matrix_to_transform_stamped, pose_to_matrix, transform_to_matrix)
+    matrix_to_pose, matrix_to_transform_stamped, pose_to_matrix, transform_to_matrix)
 
 RESULT_FILE = 'hand_eye_calibration_ws_results.yaml'
+# shared by both nodes, shown by rviz/auto_calibration.rviz
+VIEW_TOPIC = '/hand_eye/view'
+CAPTURED_TOPIC = '/hand_eye/captured_poses'
+LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+
+
+def draw_status(msg, text, warn):
+    """Return the camera image `msg` with `text` written on top, or None if not RGB/BGR."""
+    channels = {'rgb8': 3, 'bgr8': 3, 'rgba8': 4, 'bgra8': 4}.get(msg.encoding)
+    if channels is None:
+        return None
+    rows = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.step)
+    image = rows[:, :msg.width * channels].reshape(msg.height, msg.width, channels)
+    image = np.ascontiguousarray(image[:, :, :3])
+    green, red = (60, 230, 60), (255, 80, 80)  # RGB
+    color = red if warn else green if text.startswith('PASS') else (255, 255, 255)
+    if msg.encoding.startswith('bgr'):
+        color = color[::-1]
+    lines = textwrap.wrap(text, max(20, msg.width // 10))[:5]
+    cv2.rectangle(image, (0, 0), (msg.width, 12 + 22 * len(lines)), (0, 0, 0), -1)
+    for i, line in enumerate(lines):
+        cv2.putText(image, line, (8, 24 + 22 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1,
+                    cv2.LINE_AA)
+    return Image(header=msg.header, height=msg.height, width=msg.width,
+                 encoding=msg.encoding[:3] + '8', step=msg.width * 3, data=image.tobytes())
+
+
+def publish_poses(node, publisher, frame_id, poses):
+    msg = PoseArray()
+    msg.header.frame_id = frame_id
+    msg.header.stamp = node.get_clock().now().to_msg()
+    msg.poses = [matrix_to_pose(f) for f in poses]
+    publisher.publish(msg)
 
 
 def declare_common_parameters(node):
@@ -45,6 +88,10 @@ def declare_common_parameters(node):
     node.declare_parameter('still_tolerance_m', 0.0015)
     node.declare_parameter('still_tolerance_deg', 0.3)
     node.declare_parameter('marker_max_age_s', 0.5)
+    # PASS if the marker, seen from every capture, moves at most this on each axis
+    node.declare_parameter('max_spread_mm', 5.0)
+    # aruco_single's debug image: republished on /hand_eye/view with the status on it
+    node.declare_parameter('camera_view_topic', '/aruco_single/result')
     p = node.get_parameter
     return CaptureGuard(p('still_window_s').value, p('still_tolerance_m').value,
                         p('still_tolerance_deg').value, p('marker_max_age_s').value)
@@ -105,9 +152,13 @@ class HandEyeCalibratorNode(Node):
         # it silently replaced by this unreviewed result in every running node.
         self.declare_parameter('publish_tf', False)
         self.declare_parameter('require_still', True)
+        self.declare_parameter('auto_capture', True)
+        self.declare_parameter('min_view_change_deg', 10.0)
+        self.declare_parameter('target_poses', 15)
 
         self.robot_poses, self.marker_poses = [], []
         self.latest_robot = self.latest_marker = None
+        self._status = ('', False)
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.tf_broadcaster = StaticTransformBroadcaster(self)
@@ -115,12 +166,19 @@ class HandEyeCalibratorNode(Node):
         p = self.get_parameter
         self.create_subscription(PoseStamped, p('robot_pose_topic').value, self._on_robot, 10)
         self.create_subscription(PoseStamped, p('marker_pose_topic').value, self._on_marker, 10)
+        self.create_subscription(Image, p('camera_view_topic').value, self._on_view, 1)
+        self.view_pub = self.create_publisher(Image, VIEW_TOPIC, 1)
+        self.captured_pub = self.create_publisher(PoseArray, CAPTURED_TOPIC, LATCHED)
         self.create_service(Trigger, '/calibration_take_pose', self._take_pose)
         self.create_service(Trigger, '/calibrate', self._calibrate)
         self.create_service(Trigger, '/calibration_reset', self._reset)
-        self.get_logger().info(
-            'Manual hand-eye calibration ready: /calibration_take_pose, /calibrate, '
-            '/calibration_reset (std_srvs/Trigger)')
+        if p('auto_capture').value:
+            self.create_timer(0.2, self._tick)
+            self._say('Manual calibration: move the arm so the camera sees the marker, then hold '
+                      'it still. Watch the camera view in RViz.')
+        else:
+            self._say('Manual calibration ready: /calibration_take_pose, /calibrate, '
+                      '/calibration_reset (std_srvs/Trigger)')
 
     def _on_robot(self, msg):
         self.latest_robot = msg
@@ -132,56 +190,114 @@ class HandEyeCalibratorNode(Node):
         self.latest_marker = msg
         self.guard.add_marker()
 
-    def _answer(self, response, ok, message):
+    def _on_view(self, msg):
+        out = draw_status(msg, *self._status) if self.view_pub.get_subscription_count() else None
+        if out is not None:
+            self.view_pub.publish(out)
+
+    def _say(self, text, warn=False):
+        """Log `text` if it changed and show it on the camera view (file paths: log only)."""
+        if (text.split(' Saved to')[0], warn) == self._status:
+            return
         # rclpy refuses two severities from one call site, hence two calls
-        if ok:
-            self.get_logger().info(message)
+        if warn:
+            self.get_logger().warn(text)
         else:
-            self.get_logger().warn(message)
+            self.get_logger().info(text)
+        self._status = (text.split(' Saved to')[0], warn)
+
+    def _tick(self):
+        """Capture by itself when the arm is still on a new view; solve from target_poses."""
+        if self.latest_robot is None:
+            return self._say('no arm pose yet on '
+                             f"{self.get_parameter('robot_pose_topic').value}", warn=True)
+        n, target = len(self.robot_poses), self.get_parameter('target_poses').value
+        if not self.guard.marker_fresh():
+            return self._say(f'{n}/{target}: marker not visible, point the camera at it')
+        if self.guard.arm_moving_reason():
+            return self._say(f'{n}/{target}: marker seen, hold still...')
+        new, nearest = is_new_view(pose_to_matrix(self.latest_robot.pose), self.robot_poses,
+                                   self.get_parameter('min_view_change_deg').value)
+        if not new:
+            if n >= target and self._status[0].startswith(('PASS', 'FAIL')):
+                return  # keep the result on screen until the arm moves to a new view
+            return self._say(f'{n}/{target}: same view as capture {nearest + 1}: tilt 20-40 deg '
+                             f'around another axis')
+        ok, text = self._capture()
+        if not ok:
+            return self._say(text, warn=True)
+        n = len(self.robot_poses)
+        if n < target:
+            return self._say(f'capture {n}/{target} taken: move to a new view and hold still')
+        ok, text = self._solve()
+        self._say(text, warn=not ok)
+
+    def _answer(self, response, ok, message):
+        self._say(message, warn=not ok)
         response.success, response.message = ok, message
         return response
 
-    def _take_pose(self, request, response):
+    def _capture(self):
         if self.latest_robot is None or self.latest_marker is None:
-            return self._answer(response, False,
-                                'No arm pose or no marker pose received yet: check that the '
-                                'arm controller and the ArUco detector are running')
+            return False, ('No arm pose or no marker pose received yet: check that the arm '
+                           'controller and the ArUco detector are running')
         blocked = self.guard.blocked_reason() if self.get_parameter('require_still').value \
             else None
         if blocked:
-            return self._answer(response, False, f'Capture refused: {blocked} '
-                                f'(valid captures so far: {len(self.robot_poses)})')
+            return False, (f'Capture refused: {blocked} '
+                           f'(valid captures so far: {len(self.robot_poses)})')
         self.robot_poses.append(pose_to_matrix(self.latest_robot.pose))
         self.marker_poses.append(pose_to_matrix(self.latest_marker.pose))
+        publish_poses(self, self.captured_pub, self.latest_robot.header.frame_id,
+                      self.robot_poses)
         n = len(self.robot_poses)
-        return self._answer(response, True, f'Capture {n} taken'
-                            + ('' if n >= solver.MIN_POSES else
-                               f' ({solver.MIN_POSES - n} more needed before /calibrate)'))
+        return True, (f'Capture {n} taken' + ('' if n >= solver.MIN_POSES else
+                      f' ({solver.MIN_POSES - n} more needed before /calibrate)'))
+
+    def _take_pose(self, request, response):
+        return self._answer(response, *self._capture())
 
     def _reset(self, request, response):
         n = len(self.robot_poses)
         self.robot_poses, self.marker_poses = [], []
+        publish_poses(self, self.captured_pub, '', [])
         return self._answer(response, True, f'{n} captures dropped')
 
-    def _calibrate(self, request, response):
+    def _solve(self):
+        """Solve with every capture, save; returns (passed, text)."""
         try:
             x, info = solver.solve(self.robot_poses, self.marker_poses)
         except solver.CalibrationError as e:
-            return self._answer(response, False, f'Calibration refused: {e}')
+            return False, f'Calibration refused: {e}'
         matrix, child = to_camera_root(self, x, self.latest_marker.header.frame_id,
                                        self.tf_buffer)
         ts = matrix_to_transform_stamped(matrix, self.get_clock().now().to_msg(),
                                          self.get_parameter('ee_frame_id').value, child)
-        path = save_result(self, ts)
+        limit = self.get_parameter('max_spread_mm').value
+        passed = bool(max(info['spread_mm']) <= limit)
+        # every solve: a report with the raw captures, to find out why a FAIL fails
+        stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        path = save_result(self, ts, f'manual_{stamp}.yaml', {'report': {
+            'passed': passed, 'max_spread_mm': float(limit),
+            'spread_mm': [round(float(v), 2) for v in info['spread_mm']],
+            'rms_mm': round(float(info['rms_mm']), 2),
+            'per_capture_mm': [round(float(v), 2) for v in info['per_capture_mm']],
+            'dropped_outliers': info['dropped'],
+            'robot_poses': [m.round(6).tolist() for m in self.robot_poses],
+            'marker_poses': [m.round(6).tolist() for m in self.marker_poses]}})
         published = ''
-        if self.get_parameter('publish_tf').value:
-            self.tf_broadcaster.sendTransform(ts)
-            published = ', published on /tf_static'
+        if passed:  # a FAIL never replaces the result file
+            path = save_result(self, ts)
+            if self.get_parameter('publish_tf').value:
+                self.tf_broadcaster.sendTransform(ts)
+                published = ', published on /tf_static'
         self.get_logger().info(f'end effector -> camera optical frame:\n{x}')
-        return self._answer(response, True,
-                            f'Calibrated with {len(self.robot_poses)} captures: '
-                            f'{quality_text(info)}. Saved to {path}{published}. Captures are '
-                            f'kept: add more and call /calibrate again, or /calibration_reset')
+        return passed, (f"{'PASS' if passed else 'FAIL'} with {len(self.robot_poses)} "
+                        f'captures: {quality_text(info)}. Add views to improve it.'
+                        f' Saved to {path}{published}')
+
+    def _calibrate(self, request, response):
+        return self._answer(response, *self._solve())
 
 
 def main(args=None):

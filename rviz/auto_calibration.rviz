@@ -71,7 +71,7 @@ Visualization Manager:
         Durability Policy: Transient Local
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /hand_eye_auto_calibrator/captured_poses
+        Value: /hand_eye/captured_poses
       Value: true
     - Alpha: 1
       Axes Length: 0.08
@@ -104,7 +104,7 @@ Visualization Manager:
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /hand_eye_auto_calibrator/view
+        Value: /hand_eye/view
       Value: true
   Enabled: true
   Global Options:

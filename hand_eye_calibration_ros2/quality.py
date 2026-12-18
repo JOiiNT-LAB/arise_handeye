@@ -69,3 +69,18 @@ class CaptureGuard:
                     f'{self.still_window_s:.1f} s, tolerance '
                     f'{self.still_tolerance_deg:.1f} deg): stop it and retry')
         return None
+
+
+def is_new_view(flange, captured, min_deg):
+    """
+    Whether `flange` (4x4) is turned at least `min_deg` from every pose in `captured`.
+
+    Returns (new, index of the nearest capture or None). Views that differ only by a
+    translation add little: the solver needs rotations about different axes.
+    """
+    if not captured:
+        return True, None
+    angles = [np.degrees(np.arccos(np.clip((np.trace(c[:3, :3].T @ flange[:3, :3]) - 1) / 2,
+                                           -1.0, 1.0))) for c in captured]
+    nearest = int(np.argmin(angles))
+    return bool(angles[nearest] >= min_deg), nearest

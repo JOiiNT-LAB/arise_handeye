@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Manual mode without commands: holding the arm still on a new view (turned at least
+  `min_view_change_deg` from every capture) captures by itself; from `target_poses` captures on
+  it solves, saves and shows PASS/FAIL. Status on the camera view in RViz, which both modes now
+  publish on `/hand_eye/view` (captured poses on `/hand_eye/captured_poses`). The services stay.
+  `max_spread_mm` is now a parameter of both nodes.
+- `auto_calibrator`: round 1 turns the flange in place by an angle that keeps the marker in the
+  image, so it no longer needs a right camera estimate (on the real FR3 the marker was lost at
+  every pose). Every round-2 pose keeps the whole marker `image_margin_px` inside the image
+  (`camera_info` + `marker_size`). After a search the rounds start from the pose that sees the
+  marker; the safety box stays around the start pose.
+
 ## 0.2.0
 
 - New `auto_calibrator` node: finds the ArUco marker (looks around if it is not in view), moves

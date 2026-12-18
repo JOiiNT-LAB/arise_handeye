@@ -4,8 +4,10 @@ Automatic hand-eye calibration: the arm finds the ArUco marker and calibrates by
 Start from a safe pose near the marker and call /auto_calibrate (std_srvs/Trigger), or
 launch with start_on_launch:=true. The node:
   1. looks around (tilting the camera in place) if the marker is not in view;
-  2. plans camera poses on a cap around the marker, all inside a safety box around the
-     start pose (max_offset_m, max_rotation_deg, min_z_m);
+  2. round 1: small turns of the flange in place (no camera estimate needed, so start
+     with the marker near the image centre); round 2: camera poses on a cap around the
+     marker aimed with the round 1 result. All inside a safety box around the start pose
+     (max_offset_m, max_rotation_deg, min_z_m);
   3. moves to each one, waits for the arm to be still, averages a few detections, captures;
   4. goes back to the start pose, solves, saves the result and says if it passes
      (marker spread <= max_spread_mm). It never installs and never publishes TF.
@@ -16,12 +18,10 @@ Talks to the arm only through ROS interfaces: PoseStamped on target_pose_topic, 
 ik_result_topic when the motion is done (generic_arm_controller's ik_trajectory_node).
 """
 
-import textwrap
 import threading
 import time
 from datetime import datetime
 
-import cv2
 import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseArray, PoseStamped
@@ -32,7 +32,7 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import Bool, Empty, String
 from std_srvs.srv import Trigger
 from tf2_ros.buffer import Buffer
@@ -40,7 +40,8 @@ from tf2_ros.transform_listener import TransformListener
 
 from hand_eye_calibration_ros2 import pose_planner, solver
 from hand_eye_calibration_ros2.calibration_node import (
-    declare_common_parameters, quality_text, save_result, to_camera_root)
+    CAPTURED_TOPIC, VIEW_TOPIC, declare_common_parameters, draw_status, publish_poses,
+    quality_text, save_result, to_camera_root)
 from hand_eye_calibration_ros2.transforms import (
     average_poses, matrix, matrix_to_pose, matrix_to_transform_stamped, pose_to_matrix,
     transform_to_matrix)
@@ -63,8 +64,13 @@ class AutoCalibrator(Node):
             'ik_result_topic': '/ik_action_result',
             'ik_reason_topic': '/ik_action_result_reason',
             'ik_cancel_topic': '/ik_cancel',
-            # aruco_single's debug image: republished on ~/view with the status written on it
-            'camera_view_topic': '/aruco_single/result',
+            # intrinsics + marker side: every pose keeps the whole marker image_margin_px inside
+            'camera_info_topic': '/camera/camera/color/camera_info',
+            'marker_size': 0.15,
+            'image_margin_px': 40,
+            # boxes the marker must stay out of, e.g. the gripper fingers: flat list of
+            # [u_min v_min u_max v_max] in px, 4 numbers per box; anything else: none
+            'image_exclude': [0],
             'num_poses': 15,
             'max_tilt_deg': 30.0,
             'max_roll_deg': 45.0,
@@ -79,14 +85,13 @@ class AutoCalibrator(Node):
             'samples_per_pose': 5,
             'move_timeout_s': 30.0,
             'settle_timeout_s': 8.0,
-            'max_spread_mm': 5.0,
             'dry_run': False,
             'start_on_launch': False,
         }
         for name, default in params.items():
             self.declare_parameter(name, default)
 
-        self.latest_robot = self.latest_marker = None
+        self.latest_robot = self.latest_marker = self.camera_info = None
         self._marker_count = 0
         self._ik_done = threading.Event()
         self._ik_ok, self._ik_reason = False, ''
@@ -103,6 +108,8 @@ class AutoCalibrator(Node):
                                  callback_group=cb)
         self.create_subscription(PoseStamped, p('marker_pose_topic').value, self._on_marker, 10,
                                  callback_group=cb)
+        self.create_subscription(CameraInfo, p('camera_info_topic').value,
+                                 lambda m: setattr(self, 'camera_info', m), 1, callback_group=cb)
         self.create_subscription(Bool, p('ik_result_topic').value, self._on_ik, 10,
                                  callback_group=cb)
         self.create_subscription(String, p('ik_reason_topic').value, self._on_reason, 10,
@@ -112,8 +119,8 @@ class AutoCalibrator(Node):
         self.status_pub = self.create_publisher(String, '~/status', latched)
         self.plan_pub = self.create_publisher(PoseArray, '~/planned_poses', latched)
         # for the RViz view (rviz/auto_calibration.rviz): poses done so far, camera + status
-        self.captured_pub = self.create_publisher(PoseArray, '~/captured_poses', latched)
-        self.view_pub = self.create_publisher(Image, '~/view', 1)
+        self.captured_pub = self.create_publisher(PoseArray, CAPTURED_TOPIC, latched)
+        self.view_pub = self.create_publisher(Image, VIEW_TOPIC, 1)
         self.create_subscription(Image, p('camera_view_topic').value, self._on_view, 1,
                                  callback_group=cb)
         self.create_service(Trigger, '/auto_calibrate', self._start, callback_group=cb)
@@ -179,26 +186,11 @@ class AutoCalibrator(Node):
         self._last_status = (text.split('. Saved')[0], warn)  # file paths: terminal only
 
     def _on_view(self, msg):
-        """Write the latest status on the camera image and republish it on ~/view."""
-        channels = {'rgb8': 3, 'bgr8': 3, 'rgba8': 4, 'bgra8': 4}.get(msg.encoding)
-        if channels is None or self.view_pub.get_subscription_count() == 0:
-            return
-        rows = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.step)
-        image = rows[:, :msg.width * channels].reshape(msg.height, msg.width, channels)
-        image = np.ascontiguousarray(image[:, :, :3])
-        text, warn = self._last_status
-        green, red = (60, 230, 60), (255, 80, 80)  # RGB
-        color = red if warn else green if text.startswith('PASS') else (255, 255, 255)
-        if msg.encoding.startswith('bgr'):
-            color = color[::-1]
-        lines = textwrap.wrap(text, max(20, msg.width // 10))[:5]
-        cv2.rectangle(image, (0, 0), (msg.width, 12 + 22 * len(lines)), (0, 0, 0), -1)
-        for i, line in enumerate(lines):
-            cv2.putText(image, line, (8, 24 + 22 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color,
-                        1, cv2.LINE_AA)
-        out = Image(header=msg.header, height=msg.height, width=msg.width,
-                    encoding=msg.encoding[:3] + '8', step=msg.width * 3, data=image.tobytes())
-        self.view_pub.publish(out)
+        """Write the latest status on the camera image and republish it."""
+        out = draw_status(msg, *self._last_status) \
+            if self.view_pub.get_subscription_count() else None
+        if out is not None:
+            self.view_pub.publish(out)
 
     def _check_stop(self):
         if self._stop.is_set():
@@ -275,11 +267,7 @@ class AutoCalibrator(Node):
             f'(start the robot stack with the camera) or set initial_guess [x y z qx qy qz qw]')
 
     def _publish_poses(self, poses, publisher=None):
-        msg = PoseArray()
-        msg.header.frame_id = self.latest_robot.header.frame_id
-        msg.header.stamp = self.get_clock().now().to_msg()
-        msg.poses = [matrix_to_pose(f) for f in poses]
-        (publisher or self.plan_pub).publish(msg)
+        publish_poses(self, publisher or self.plan_pub, self.latest_robot.header.frame_id, poses)
 
     # --- the calibration ----------------------------------------------------------------
     def _run(self):
@@ -328,7 +316,9 @@ class AutoCalibrator(Node):
         self._say(f'camera estimate from {source}; safety box: {limits.max_offset_m * 1000:.0f} '
                   f'mm, {limits.max_rotation_deg:.0f} deg around the start pose')
 
-        # 1. find the marker
+        # 1. find the marker; the rounds are planned around where it is seen, the safety box
+        # stays around the start pose
+        centre = start
         if not self._marker_seen():
             looks = pose_planner.search_poses(start, x_guess, p('search_tilt_deg').value, limits)
             if p('dry_run').value:
@@ -340,36 +330,65 @@ class AutoCalibrator(Node):
                 error = self._move(look)
                 if error is None and self._marker_seen():
                     self._say(f'marker found at look {i}')
+                    centre = look
                     break
             else:
                 raise RuntimeError('marker not found: check marker_id/marker_size and that it '
                                    'is within ~1 m in front of the camera, then retry')
 
-        # 2-3. two rounds: small moves first, which keep the marker in view even when the
-        # camera estimate is a few cm / degrees off (camera moved since the last calibration);
-        # their rough solution aims the full-size poses of the second round.
+        # 2-3. three rounds, each aimed with the solution of all captures so far: small turns
+        # of the flange in place (need no camera estimate, keep the marker in view), then
+        # small tilts around the marker, then full-size ones.
+        deadline = time.monotonic() + 5.0  # right after start-up none may have arrived yet
+        while self.camera_info is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        info = self.camera_info
+        if info is None:
+            raise RuntimeError(f"no camera intrinsics on {p('camera_info_topic').value}")
+        exclude = list(p('image_exclude').value)
+        exclude = np.reshape(exclude, (-1, 4)) if exclude and len(exclude) % 4 == 0 else []
+        view = (np.array(info.k).reshape(3, 3), info.width, info.height,
+                p('image_margin_px').value, exclude)
         robot_poses, marker_poses, skipped = [], [], []
         x_est, n = x_guess, p('num_poses').value
-        for rnd, (scale, count) in enumerate(((0.4, max(6, n // 3)), (1.0, n)), 1):
-            if rnd == 2:
-                error = self._move(start)
+        rounds = ((0.4, 6), (0.4, max(6, n // 3)), (1.0, n))
+        for rnd, (scale, count) in enumerate(rounds, 1):
+            if rnd > 1:
+                error = self._move(centre)
                 if error:
-                    raise RuntimeError(f'could not go back to the start pose: {error}')
+                    raise RuntimeError(f'could not go back to the round centre: {error}')
             seen = self._average_marker()
             if seen is None:
-                raise RuntimeError('marker not visible from the start pose')
+                raise RuntimeError('marker not visible from the round centre')
             marker_base = self._flange() @ x_est @ seen
-            poses = pose_planner.calibration_poses(
-                start, x_est, marker_base[:3, 3], count, scale * p('max_tilt_deg').value,
-                scale * p('max_roll_deg').value, scale * p('distance_jitter_m').value,
-                limits=limits)
+            corners = np.c_[pose_planner.marker_corners(p('marker_size').value), np.ones(4)]
+            if rnd == 1:  # no aiming: works with a wrong camera estimate
+                # shortcut: flange -> camera assumed < 5 cm more than the estimate says
+                turn = pose_planner.safe_turn_deg((seen @ corners.T).T[:, :3], view,
+                                                  np.linalg.norm(x_est[:3, 3]) + 0.05)
+                if turn < 2.0:
+                    raise RuntimeError(f'the marker fills the image or is near its border or '
+                                       f'image_exclude (room for {turn:.1f} deg): centre it in '
+                                       f'the free part, or move back so it looks smaller')
+                self._say(f'round 1: turns of {min(turn, scale * p("max_tilt_deg").value):.0f}'
+                          f' deg keep the marker in the image')
+                poses = pose_planner.wiggle_poses(
+                    centre, x_est, count, min(turn, scale * p('max_tilt_deg').value),
+                    limits=limits, anchor_flange=start)
+            else:
+                poses = pose_planner.calibration_poses(
+                    centre, x_est, marker_base[:3, 3], count, scale * p('max_tilt_deg').value,
+                    scale * p('max_roll_deg').value, scale * p('distance_jitter_m').value,
+                    limits=limits, anchor_flange=start,
+                    corners_base=(marker_base @ corners.T).T[:, :3], view=view)
             self._publish_poses(poses)
             if p('dry_run').value:
                 return (f'DRY RUN: {len(poses)} poses of the first (small) round on '
-                        f'~/planned_poses; the second round is planned from their result')
+                        f'~/planned_poses; the next rounds are planned from their result')
             if len(poses) < solver.MIN_POSES:
-                raise RuntimeError(f'only {len(poses)} poses fit the safety box: start closer '
-                                   f'to the marker or raise max_offset_m')
+                raise RuntimeError(f'only {len(poses)} poses fit the safety box with the whole '
+                                   f'marker in the image: start closer to the marker (but with '
+                                   f'room around it in the image) or raise max_offset_m')
             for i, target in enumerate(poses, 1):
                 tag = f'round {rnd}, pose {i}/{len(poses)}'
                 error = self._move(target)
@@ -384,13 +403,13 @@ class AutoCalibrator(Node):
                 off = np.degrees(np.arctan2(np.linalg.norm(marker[:2, 3]), marker[2, 3]))
                 self._say(f'{tag} captured ({len(robot_poses)} so far), marker {off:.0f} deg '
                           f'from the image centre')
-            if rnd == 1:
+            if rnd < len(rounds):
                 try:
                     x_est = solver.solve(robot_poses, marker_poses)[0]
-                    self._say('round 1 solved: aiming round 2 with it')
+                    self._say(f'round {rnd} solved: aiming round {rnd + 1} with it')
                 except solver.CalibrationError as e:
-                    self._say(f'round 1 not solvable ({e}): round 2 aims with the old '
-                              f'estimate', warn=True)
+                    self._say(f'round {rnd} not solvable ({e}): round {rnd + 1} aims with the '
+                              f'previous estimate', warn=True)
 
         # 4. solve, save, judge
         try:

@@ -88,7 +88,9 @@ def generate_launch_description():
         condition=IfCondition(arg('start_aruco')))
     auto = Node(
         package='hand_eye_calibration_ros2', executable='auto_calibrator', output='screen',
-        parameters=[config, {'start_on_launch': arg('start'), 'dry_run': arg('dry_run')}],
+        parameters=[config, {'start_on_launch': arg('start'), 'dry_run': arg('dry_run'),
+                             'marker_size': ParameterValue(arg('marker_size'), value_type=float),
+                             'camera_info_topic': arg('camera_info_topic')}],
         condition=LaunchConfigurationEquals('mode', 'auto'))
     manual = Node(
         package='hand_eye_calibration_ros2', executable='hand_eye_calibration_node',
