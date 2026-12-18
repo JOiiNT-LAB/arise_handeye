@@ -7,7 +7,7 @@
     camera_root_frame: camera_link
     # Aluminium frame with columns behind the robot and crossbars at wrist height: smaller
     # moves than the defaults, and flange + camera kept in a box in front of the robot.
-    max_offset_m: 0.10
+    max_offset_m: 0.06
     max_rotation_deg: 40.0
     max_tilt_deg: 25.0
     max_roll_deg: 30.0
