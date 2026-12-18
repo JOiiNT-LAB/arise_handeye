@@ -73,6 +73,9 @@ class AutoCalibrator(Node):
             'max_offset_m': 0.15,
             'max_rotation_deg': 50.0,
             'min_z_m': 0.10,
+            # [x_min x_max y_min y_max z_min z_max] in the base frame for flange and camera;
+            # anything else than 6 numbers: no box
+            'workspace': [0.0],
             'samples_per_pose': 5,
             'move_timeout_s': 30.0,
             'settle_timeout_s': 8.0,
@@ -309,11 +312,16 @@ class AutoCalibrator(Node):
 
     def _calibrate(self, start):
         p = self.get_parameter
+        box = list(p('workspace').value)
         limits = pose_planner.Limits(p('max_offset_m').value, p('max_rotation_deg').value,
-                                     p('min_z_m').value)
+                                     p('min_z_m').value, box if len(box) == 6 else None)
         optical = (self.latest_marker.header.frame_id if self.latest_marker
                    else p('camera_optical_frame').value)
         x_guess, source = self._x_guess(optical)
+        outside = limits.violation(start, start, (start @ x_guess)[:3, 3])
+        if outside:
+            raise RuntimeError(f'the start pose is not allowed ({outside}): move the arm '
+                               f'inside the workspace box and retry')
         self._say(f'camera estimate from {source}; safety box: {limits.max_offset_m * 1000:.0f} '
                   f'mm, {limits.max_rotation_deg:.0f} deg around the start pose')
 

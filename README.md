@@ -62,8 +62,13 @@ so the result can be compared with the truth: 13 poses in ~70 s, 3 mm and 0.13°
 ### Safety (real robot)
 
 Every planned flange pose stays within `max_offset_m` (0.15 m) and `max_rotation_deg` (50°) of
-the start pose and above `min_z_m` (0.10 m) in the base frame. The node checks nothing else: no
-collisions with the table, the marker's support or the cable. Start from a pose with free space
+the start pose and above `min_z_m` (0.10 m) in the base frame. With `workspace`
+(`[x_min x_max y_min y_max z_min z_max]` in the base frame) the flange and the camera must also
+stay in that box: use it to keep away from fixed obstacles (on the real FR3, the frame columns
+and crossbars behind the robot; `config/fr3_real.yaml` has smaller moves and a box that still
+has to be measured). The start pose itself must be allowed, or nothing moves. Only those two
+points are checked, not the elbow or the other links, and there is no collision model: the
+table, the marker's support and the cables are up to you. Start from a pose with free space
 around, run `dry_run:=true` first and keep the robot's emergency stop at hand. Speed is the arm
 controller's (`trajectory_duration`, `max_joint_speed` in its robot profile).
 
@@ -103,7 +108,8 @@ Per robot in `config/<robot>.yaml` (`fr3_real`, `fr3`, `ur10e`): `robot`, `ee_fr
 | `initial_guess` | none | auto | ee → optical frame `[x y z qx qy qz qw]` if TF has no camera yet |
 | `num_poses`, `max_tilt_deg`, `max_roll_deg`, `distance_jitter_m` | 15, 30, 45, 0.05 | auto | the poses |
 | `search_tilt_deg` | 25 | auto | how far the search looks |
-| `max_offset_m`, `max_rotation_deg`, `min_z_m` | 0.15, 50, 0.10 | auto | safety box |
+| `max_offset_m`, `max_rotation_deg`, `min_z_m` | 0.15, 50, 0.10 | auto | limits around the start pose |
+| `workspace` | none | auto | box for flange and camera in the base frame `[x_min x_max y_min y_max z_min z_max]` |
 | `samples_per_pose`, `settle_timeout_s`, `move_timeout_s` | 5, 8, 30 | auto | capture timing |
 | `max_spread_mm` | 5.0 | auto | PASS limit |
 | `dry_run`, `start_on_launch` | false, false | auto | |

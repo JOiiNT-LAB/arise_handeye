@@ -5,3 +5,14 @@
     robot: fr3_real
     ee_frame_id: panda_link8
     camera_root_frame: camera_link
+    # Aluminium frame with columns behind the robot and crossbars at wrist height: smaller
+    # moves than the defaults, and flange + camera kept in a box in front of the robot.
+    max_offset_m: 0.10
+    max_rotation_deg: 40.0
+    max_tilt_deg: 25.0
+    max_roll_deg: 30.0
+    search_tilt_deg: 20.0
+    # [x_min x_max y_min y_max z_min z_max] in panda_link0. NOT MEASURED YET: these values
+    # are a guess from a photo. Measure the columns/crossbars (teach mode, touch them with
+    # the flange, read /fk_pose) and narrow it before the first automatic run.
+    workspace: [0.25, 0.75, -0.40, 0.40, 0.15, 0.70]

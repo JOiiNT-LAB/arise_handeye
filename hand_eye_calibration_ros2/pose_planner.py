@@ -13,14 +13,28 @@ GOLDEN_ANGLE = np.pi * (3.0 - np.sqrt(5.0))
 
 
 class Limits:
-    """Safety box around the start pose: every planned flange pose must stay inside."""
+    """
+    Where planned poses may go.
 
-    def __init__(self, max_offset_m=0.15, max_rotation_deg=50.0, min_z_m=0.10):
+    Near the start pose and, if `workspace` is given ([x_min, x_max, y_min, y_max, z_min,
+    z_max] in the base frame), with the flange and the camera inside that box: it keeps them
+    away from fixed obstacles such as frame columns.
+    """
+
+    def __init__(self, max_offset_m=0.15, max_rotation_deg=50.0, min_z_m=0.10, workspace=None):
         self.max_offset_m = max_offset_m
         self.max_rotation_deg = max_rotation_deg
         self.min_z_m = min_z_m
+        self.workspace = None if workspace is None else np.asarray(workspace, float).reshape(3, 2)
 
-    def violation(self, flange, start):
+    def violation(self, flange, start, camera=None):
+        """Why `flange` (with the camera at position `camera`) is not allowed, or None."""
+        if self.workspace is not None:
+            for name, point in (('flange', flange[:3, 3]), ('camera', camera)):
+                if point is not None and not np.all((self.workspace[:, 0] <= point)
+                                                    & (point <= self.workspace[:, 1])):
+                    return f'{name} at {np.round(point, 3).tolist()} outside the workspace box'
+
         offset = np.linalg.norm(flange[:3, 3] - start[:3, 3])
         if offset > self.max_offset_m:
             return (f'{offset * 1000:.0f} mm from the start pose '
@@ -69,7 +83,7 @@ def search_poses(start_flange, x_guess, tilt_deg=25.0, limits=None):
             az = 2.0 * np.pi * k / count
             axis = np.cos(az) * x_axis + np.sin(az) * y_axis
             flange = _flange(_rot(axis, np.radians(tilt)) @ cam[:3, :3], cam[:3, 3], x_guess)
-            if limits.violation(flange, start_flange) is None:
+            if limits.violation(flange, start_flange, cam[:3, 3]) is None:
                 poses.append(flange)
     return poses
 
@@ -109,8 +123,9 @@ def calibration_poses(start_flange, x_guess, marker_position, count=15, max_tilt
             tilted = _rot(axis, tilt)
             view = tilted @ view0
             rotation = _rot(view, roll) @ tilted @ aimed
-            flange = _flange(rotation, marker_position - distance * view, x_guess)
-            if limits.violation(flange, start_flange) is None:
+            camera = marker_position - distance * view
+            flange = _flange(rotation, camera, x_guess)
+            if limits.violation(flange, start_flange, camera) is None:
                 poses.append(flange)
                 break
             tilt *= 0.75

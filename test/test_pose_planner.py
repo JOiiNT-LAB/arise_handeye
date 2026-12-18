@@ -56,3 +56,14 @@ def test_poses_outside_a_tight_box_are_shrunk_or_left_out():
     tight = pose_planner.Limits(max_offset_m=0.05, max_rotation_deg=50.0, min_z_m=0.10)
     poses = pose_planner.calibration_poses(START, X, MARKER[:3, 3], limits=tight)
     assert all(tight.violation(f, START) is None for f in poses)
+
+
+def test_the_workspace_box_keeps_flange_and_camera_inside():
+    # a column right behind the start pose: nothing may go to x below the start camera
+    box = [CAM0[0, 3] - 0.01, 1.0, -0.5, 0.5, 0.0, 1.0]
+    boxed = pose_planner.Limits(0.15, 50.0, 0.10, workspace=box)
+    poses = pose_planner.calibration_poses(START, X, MARKER[:3, 3], limits=boxed)
+    assert 0 < len(poses) < 15  # the poses towards the column are shrunk or left out
+    for flange in poses:
+        assert flange[0, 3] >= box[0] and (flange @ X)[0, 3] >= box[0]
+    assert 'outside the workspace' in boxed.violation(START, START, CAM0[:3, 3] - [0.05, 0, 0])
