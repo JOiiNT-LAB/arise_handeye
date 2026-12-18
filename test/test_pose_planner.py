@@ -67,3 +67,30 @@ def test_the_workspace_box_keeps_flange_and_camera_inside():
     for flange in poses:
         assert flange[0, 3] >= box[0] and (flange @ X)[0, 3] >= box[0]
     assert 'outside the workspace' in boxed.violation(START, START, CAM0[:3, 3] - [0.05, 0, 0])
+
+
+def _off_axis_deg(flange, x_true, marker):
+    cam = flange @ x_true
+    view = marker - cam[:3, 3]
+    return np.degrees(np.arccos(np.dot(cam[:3, 2], view / np.linalg.norm(view))))
+
+
+def test_two_rounds_keep_the_marker_in_view_with_a_wrong_camera_estimate():
+    # camera moved since the last calibration: estimate off by 10 deg and 2 cm
+    wrong = X @ _tf(Rotation.from_euler('xyz', [6, -8, 3], degrees=True), [0.02, -0.01, 0.01])
+    rng = np.random.default_rng(4)
+    half_fov = 21.0  # D415 at 640x480, vertical
+    # where the old estimate puts the marker, from what the camera really sees at the start
+    seen = np.linalg.inv(START @ X) @ MARKER
+    guess_marker = (START @ wrong @ seen)[:3, 3]
+    small = pose_planner.calibration_poses(START, wrong, guess_marker, count=6, max_tilt_deg=12,
+                                           max_roll_deg=18, distance_jitter_m=0.02,
+                                           limits=LIMITS)
+    assert max(_off_axis_deg(f, X, MARKER[:3, 3]) for f in small) < half_fov - 5
+    noisy = [np.linalg.inv(f @ X) @ MARKER @ _tf(
+        Rotation.from_rotvec(rng.normal(size=3) * np.deg2rad(0.2)), rng.normal(size=3) * 0.001)
+        for f in small]
+    rough = solver.solve(small, noisy)[0]
+    full = pose_planner.calibration_poses(START, rough, (START @ rough @ seen)[:3, 3],
+                                          limits=LIMITS)
+    assert max(_off_axis_deg(f, X, MARKER[:3, 3]) for f in full) < half_fov - 5

@@ -345,31 +345,52 @@ class AutoCalibrator(Node):
                 raise RuntimeError('marker not found: check marker_id/marker_size and that it '
                                    'is within ~1 m in front of the camera, then retry')
 
-        # 2. plan around it
-        marker_base = self._flange() @ x_guess @ pose_to_matrix(self.latest_marker.pose)
-        poses = pose_planner.calibration_poses(
-            start, x_guess, marker_base[:3, 3], p('num_poses').value, p('max_tilt_deg').value,
-            p('max_roll_deg').value, p('distance_jitter_m').value, limits=limits)
-        self._publish_poses(poses)
-        if p('dry_run').value:
-            return f'DRY RUN: {len(poses)} calibration poses on ~/planned_poses'
-        if len(poses) < solver.MIN_POSES:
-            raise RuntimeError(f'only {len(poses)} poses fit the safety box: start closer to '
-                               f'the marker or raise max_offset_m')
-
-        # 3. capture
+        # 2-3. two rounds: small moves first, which keep the marker in view even when the
+        # camera estimate is a few cm / degrees off (camera moved since the last calibration);
+        # their rough solution aims the full-size poses of the second round.
         robot_poses, marker_poses, skipped = [], [], []
-        for i, target in enumerate(poses, 1):
-            error = self._move(target)
-            marker = None if error else self._average_marker()
-            if error or marker is None:
-                skipped.append(f'pose {i}: {error or "marker lost"}')
-                self._say(f'pose {i}/{len(poses)} skipped: {error or "marker lost"}', warn=True)
-                continue
-            robot_poses.append(self._flange())
-            self._publish_poses(robot_poses, self.captured_pub)
-            marker_poses.append(marker)
-            self._say(f'pose {i}/{len(poses)} captured ({len(robot_poses)} so far)')
+        x_est, n = x_guess, p('num_poses').value
+        for rnd, (scale, count) in enumerate(((0.4, max(6, n // 3)), (1.0, n)), 1):
+            if rnd == 2:
+                error = self._move(start)
+                if error:
+                    raise RuntimeError(f'could not go back to the start pose: {error}')
+            seen = self._average_marker()
+            if seen is None:
+                raise RuntimeError('marker not visible from the start pose')
+            marker_base = self._flange() @ x_est @ seen
+            poses = pose_planner.calibration_poses(
+                start, x_est, marker_base[:3, 3], count, scale * p('max_tilt_deg').value,
+                scale * p('max_roll_deg').value, scale * p('distance_jitter_m').value,
+                limits=limits)
+            self._publish_poses(poses)
+            if p('dry_run').value:
+                return (f'DRY RUN: {len(poses)} poses of the first (small) round on '
+                        f'~/planned_poses; the second round is planned from their result')
+            if len(poses) < solver.MIN_POSES:
+                raise RuntimeError(f'only {len(poses)} poses fit the safety box: start closer '
+                                   f'to the marker or raise max_offset_m')
+            for i, target in enumerate(poses, 1):
+                tag = f'round {rnd}, pose {i}/{len(poses)}'
+                error = self._move(target)
+                marker = None if error else self._average_marker()
+                if error or marker is None:
+                    skipped.append(f'{tag}: {error or "marker lost"}')
+                    self._say(f'{tag} skipped: {error or "marker lost"}', warn=True)
+                    continue
+                robot_poses.append(self._flange())
+                self._publish_poses(robot_poses, self.captured_pub)
+                marker_poses.append(marker)
+                off = np.degrees(np.arctan2(np.linalg.norm(marker[:2, 3]), marker[2, 3]))
+                self._say(f'{tag} captured ({len(robot_poses)} so far), marker {off:.0f} deg '
+                          f'from the image centre')
+            if rnd == 1:
+                try:
+                    x_est = solver.solve(robot_poses, marker_poses)[0]
+                    self._say('round 1 solved: aiming round 2 with it')
+                except solver.CalibrationError as e:
+                    self._say(f'round 1 not solvable ({e}): round 2 aims with the old '
+                              f'estimate', warn=True)
 
         # 4. solve, save, judge
         try:
