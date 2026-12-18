@@ -12,7 +12,6 @@
     max_tilt_deg: 25.0
     max_roll_deg: 30.0
     search_tilt_deg: 20.0
-    # [x_min x_max y_min y_max z_min z_max] in panda_link0. NOT MEASURED YET: these values
-    # are a guess from a photo. Measure the columns/crossbars (teach mode, touch them with
-    # the flange, read /fk_pose) and narrow it before the first automatic run.
-    workspace: [0.25, 0.75, -0.40, 0.40, 0.15, 0.70]
+    # [x_min x_max y_min y_max z_min z_max] in panda_link0: only in front of the robot (+x,
+    # towards the table with the marker), away from the columns behind it. Not measured.
+    workspace: [0.10, 0.80, -0.40, 0.40, 0.15, 0.85]
