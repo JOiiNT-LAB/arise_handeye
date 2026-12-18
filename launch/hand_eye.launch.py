@@ -19,6 +19,9 @@ from launch_ros.substitutions import FindPackageShare
 
 # RViz fixed frame per robot (the base frame of its /fk_pose)
 BASE_FRAMES = {'fr3_real': 'panda_link0', 'fr3': 'fr3_link0', 'ur10e': 'base_link'}
+# The real FR3's /robot_description points to meshes this machine does not have: its copy
+# with local meshes comes from franka_description_panda_legacy's rviz_bridge.launch.py.
+DESCRIPTION_TOPICS = {'fr3_real': '/robot_description_rviz'}
 
 
 def _rviz(context):
@@ -27,6 +30,8 @@ def _rviz(context):
         [FindPackageShare('hand_eye_calibration_ros2'), 'rviz', 'auto_calibration.rviz'])
     return [Node(package='rviz2', executable='rviz2', name='hand_eye_rviz', output='log',
                  arguments=['-d', config, '-f', BASE_FRAMES.get(robot, 'base_link')],
+                 remappings=[('/robot_description',
+                              DESCRIPTION_TOPICS.get(robot, '/robot_description'))],
                  condition=IfCondition(LaunchConfiguration('rviz')))]
 
 
