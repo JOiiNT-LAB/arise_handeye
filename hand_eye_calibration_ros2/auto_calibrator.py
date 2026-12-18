@@ -219,7 +219,10 @@ class AutoCalibrator(Node):
         self.target_pub.publish(msg)
         if not self._ik_done.wait(self.get_parameter('move_timeout_s').value):
             self.cancel_pub.publish(Empty())
-            return 'no result from the arm controller in time'
+            # stop the whole run: a goal accepted late could still start after the next one
+            self._stop.set()
+            raise RuntimeError('no result from the arm controller in time: is teach mode off '
+                               '(the trajectory controller is inactive while it is on)?')
         self._check_stop()
         if not self._ik_ok:
             return self._ik_reason or 'motion failed'
