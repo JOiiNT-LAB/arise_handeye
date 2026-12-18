@@ -9,18 +9,22 @@ here only with start_aruco:=true: generic_arm_controller's robot_vision_ik_traj_
 already starts it.
 """
 
+import os
+
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition, LaunchConfigurationEquals
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import Command, LaunchConfiguration, PathJoinSubstitution
+from ament_index_python.packages import get_package_share_directory, PackageNotFoundError
 from launch_ros.actions import Node
+from launch_ros.descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 
 # RViz fixed frame per robot (the base frame of its /fk_pose)
 BASE_FRAMES = {'fr3_real': 'panda_link0', 'fr3': 'fr3_link0', 'ur10e': 'base_link'}
-# The real FR3's /robot_description points to meshes this machine does not have: its copy
-# with local meshes comes from franka_description_panda_legacy's rviz_bridge.launch.py.
+# The real FR3's /robot_description points to meshes this machine does not have: the view
+# shows a copy built from franka_description_panda_legacy (same as its rviz_bridge.launch.py).
 DESCRIPTION_TOPICS = {'fr3_real': '/robot_description_rviz'}
 
 
@@ -28,11 +32,27 @@ def _rviz(context):
     robot = LaunchConfiguration('robot').perform(context)
     config = PathJoinSubstitution(
         [FindPackageShare('hand_eye_calibration_ros2'), 'rviz', 'auto_calibration.rviz'])
-    return [Node(package='rviz2', executable='rviz2', name='hand_eye_rviz', output='log',
-                 arguments=['-d', config, '-f', BASE_FRAMES.get(robot, 'base_link')],
-                 remappings=[('/robot_description',
-                              DESCRIPTION_TOPICS.get(robot, '/robot_description'))],
-                 condition=IfCondition(LaunchConfiguration('rviz')))]
+    show = IfCondition(LaunchConfiguration('rviz'))
+    nodes = [Node(package='rviz2', executable='rviz2', name='hand_eye_rviz', output='log',
+                  arguments=['-d', config, '-f', BASE_FRAMES.get(robot, 'base_link')],
+                  remappings=[('/robot_description',
+                               DESCRIPTION_TOPICS.get(robot, '/robot_description'))],
+                  condition=show)]
+    if robot == 'fr3_real':
+        try:  # optional: without that package the view simply has no robot model
+            xacro = os.path.join(get_package_share_directory('franka_description_panda_legacy'),
+                                 'robots', 'panda_kinematic.urdf.xacro')
+        except PackageNotFoundError:
+            return nodes
+        # joint_states remapped to nothing: no TF from here, the real robot already publishes it
+        nodes.append(Node(
+            package='robot_state_publisher', executable='robot_state_publisher',
+            name='hand_eye_robot_model', output='log', condition=show,
+            parameters=[{'robot_description': ParameterValue(
+                Command(['xacro ', xacro, ' hand:=true']), value_type=str)}],
+            remappings=[('robot_description', '/robot_description_rviz'),
+                        ('joint_states', '/hand_eye_robot_model/unused_joint_states')]))
+    return nodes
 
 
 def generate_launch_description():
@@ -45,7 +65,7 @@ def generate_launch_description():
                               description='auto mode: start at once, not on /auto_calibrate'),
         DeclareLaunchArgument('dry_run', default_value='false',
                               description='auto mode: plan and show the poses, do not move'),
-        DeclareLaunchArgument('rviz', default_value='false',
+        DeclareLaunchArgument('rviz', default_value='true',
                               description='open the RViz view of the calibration'),
         DeclareLaunchArgument('start_aruco', default_value='false'),
         DeclareLaunchArgument('marker_id', default_value='26'),
