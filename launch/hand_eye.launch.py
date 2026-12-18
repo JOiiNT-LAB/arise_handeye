@@ -10,11 +10,24 @@ already starts it.
 """
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.conditions import IfCondition, LaunchConfigurationEquals
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
+
+
+# RViz fixed frame per robot (the base frame of its /fk_pose)
+BASE_FRAMES = {'fr3_real': 'panda_link0', 'fr3': 'fr3_link0', 'ur10e': 'base_link'}
+
+
+def _rviz(context):
+    robot = LaunchConfiguration('robot').perform(context)
+    config = PathJoinSubstitution(
+        [FindPackageShare('hand_eye_calibration_ros2'), 'rviz', 'auto_calibration.rviz'])
+    return [Node(package='rviz2', executable='rviz2', name='hand_eye_rviz', output='log',
+                 arguments=['-d', config, '-f', BASE_FRAMES.get(robot, 'base_link')],
+                 condition=IfCondition(LaunchConfiguration('rviz')))]
 
 
 def generate_launch_description():
@@ -27,6 +40,8 @@ def generate_launch_description():
                               description='auto mode: start at once, not on /auto_calibrate'),
         DeclareLaunchArgument('dry_run', default_value='false',
                               description='auto mode: plan and show the poses, do not move'),
+        DeclareLaunchArgument('rviz', default_value='false',
+                              description='open the RViz view of the calibration'),
         DeclareLaunchArgument('start_aruco', default_value='false'),
         DeclareLaunchArgument('marker_id', default_value='26'),
         DeclareLaunchArgument('marker_size', default_value='0.15', description='side in metres'),
@@ -54,4 +69,4 @@ def generate_launch_description():
         package='hand_eye_calibration_ros2', executable='hand_eye_calibration_node',
         output='screen', parameters=[config],
         condition=LaunchConfigurationEquals('mode', 'manual'))
-    return LaunchDescription(args + [aruco, auto, manual])
+    return LaunchDescription(args + [aruco, auto, manual, OpaqueFunction(function=_rviz)])

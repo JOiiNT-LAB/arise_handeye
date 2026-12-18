@@ -29,6 +29,10 @@ ros2 launch hand_eye_calibration_ros2 hand_eye.launch.py robot:=fr3_real start:=
 ros2 topic echo /hand_eye_auto_calibrator/status
 ```
 
+Add `rviz:=true` to watch it in RViz: robot, planned poses (yellow), captured poses (green),
+the marker, and the camera image with the marker outlined and the current status written on it
+(`/hand_eye_auto_calibrator/view`).
+
 Without `start:=true` it waits for `ros2 service call /auto_calibrate std_srvs/srv/Trigger`.
 Stop at any time with `ros2 service call /auto_calibrate_stop std_srvs/srv/Trigger`: the current
 motion is cancelled (`/ik_cancel`) and the arm stays where it is.
@@ -105,7 +109,7 @@ Per robot in `config/<robot>.yaml` (`fr3_real`, `fr3`, `ur10e`): `robot`, `ee_fr
 | `dry_run`, `start_on_launch` | false, false | auto | |
 | `target_pose_topic`, `ik_result_topic`, `ik_reason_topic`, `ik_cancel_topic` | `/target_cartesian_pose`, `/ik_action_result`, `/ik_action_result_reason`, `/ik_cancel` | auto | the arm controller's interface |
 
-Launch arguments: `robot`, `mode` (`auto`/`manual`), `start`, `dry_run`, `start_aruco` (off:
+Launch arguments: `robot`, `mode` (`auto`/`manual`), `start`, `dry_run`, `rviz`, `start_aruco` (off:
 the workspace's robot launch already starts `aruco_single`), `marker_id`, `marker_size`,
 `image_topic`, `camera_info_topic`.
 

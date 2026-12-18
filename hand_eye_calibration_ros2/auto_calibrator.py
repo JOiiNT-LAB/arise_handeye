@@ -16,10 +16,13 @@ Talks to the arm only through ROS interfaces: PoseStamped on target_pose_topic, 
 ik_result_topic when the motion is done (generic_arm_controller's ik_trajectory_node).
 """
 
+import textwrap
 import threading
 import time
 from datetime import datetime
 
+import cv2
+import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseArray, PoseStamped
 from rclpy._rclpy_pybind11 import RCLError
@@ -29,6 +32,7 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
+from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, Empty, String
 from std_srvs.srv import Trigger
 from tf2_ros.buffer import Buffer
@@ -59,6 +63,8 @@ class AutoCalibrator(Node):
             'ik_result_topic': '/ik_action_result',
             'ik_reason_topic': '/ik_action_result_reason',
             'ik_cancel_topic': '/ik_cancel',
+            # aruco_single's debug image: republished on ~/view with the status written on it
+            'camera_view_topic': '/aruco_single/result',
             'num_poses': 15,
             'max_tilt_deg': 30.0,
             'max_roll_deg': 45.0,
@@ -83,6 +89,7 @@ class AutoCalibrator(Node):
         self._ik_ok, self._ik_reason = False, ''
         self._stop = threading.Event()
         self._worker = None
+        self._last_status = ('', False)
 
         cb = ReentrantCallbackGroup()
         p = self.get_parameter
@@ -101,6 +108,11 @@ class AutoCalibrator(Node):
         self.cancel_pub = self.create_publisher(Empty, p('ik_cancel_topic').value, 10)
         self.status_pub = self.create_publisher(String, '~/status', latched)
         self.plan_pub = self.create_publisher(PoseArray, '~/planned_poses', latched)
+        # for the RViz view (rviz/auto_calibration.rviz): poses done so far, camera + status
+        self.captured_pub = self.create_publisher(PoseArray, '~/captured_poses', latched)
+        self.view_pub = self.create_publisher(Image, '~/view', 1)
+        self.create_subscription(Image, p('camera_view_topic').value, self._on_view, 1,
+                                 callback_group=cb)
         self.create_service(Trigger, '/auto_calibrate', self._start, callback_group=cb)
         self.create_service(Trigger, '/auto_calibrate_stop', self._stop_srv, callback_group=cb)
 
@@ -161,6 +173,29 @@ class AutoCalibrator(Node):
         else:
             self.get_logger().info(text)
         self.status_pub.publish(String(data=text))
+        self._last_status = (text.split('. Saved')[0], warn)  # file paths: terminal only
+
+    def _on_view(self, msg):
+        """Write the latest status on the camera image and republish it on ~/view."""
+        channels = {'rgb8': 3, 'bgr8': 3, 'rgba8': 4, 'bgra8': 4}.get(msg.encoding)
+        if channels is None or self.view_pub.get_subscription_count() == 0:
+            return
+        rows = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.step)
+        image = rows[:, :msg.width * channels].reshape(msg.height, msg.width, channels)
+        image = np.ascontiguousarray(image[:, :, :3])
+        text, warn = self._last_status
+        green, red = (60, 230, 60), (255, 80, 80)  # RGB
+        color = red if warn else green if text.startswith('PASS') else (255, 255, 255)
+        if msg.encoding.startswith('bgr'):
+            color = color[::-1]
+        lines = textwrap.wrap(text, max(20, msg.width // 10))[:5]
+        cv2.rectangle(image, (0, 0), (msg.width, 12 + 22 * len(lines)), (0, 0, 0), -1)
+        for i, line in enumerate(lines):
+            cv2.putText(image, line, (8, 24 + 22 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color,
+                        1, cv2.LINE_AA)
+        out = Image(header=msg.header, height=msg.height, width=msg.width,
+                    encoding=msg.encoding[:3] + '8', step=msg.width * 3, data=image.tobytes())
+        self.view_pub.publish(out)
 
     def _check_stop(self):
         if self._stop.is_set():
@@ -233,18 +268,19 @@ class AutoCalibrator(Node):
             f"no estimate of '{ee}' -> '{optical_frame}': publish the installed calibration "
             f'(start the robot stack with the camera) or set initial_guess [x y z qx qy qz qw]')
 
-    def _publish_plan(self, poses):
+    def _publish_poses(self, poses, publisher=None):
         msg = PoseArray()
         msg.header.frame_id = self.latest_robot.header.frame_id
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.poses = [matrix_to_pose(f) for f in poses]
-        self.plan_pub.publish(msg)
+        (publisher or self.plan_pub).publish(msg)
 
     # --- the calibration ----------------------------------------------------------------
     def _run(self):
         start = None
         try:
             start = self._prepare()
+            self._publish_poses([], self.captured_pub)
             result = self._calibrate(start)
             self._say(result, warn=result.startswith('FAIL'))
         except Stopped:
@@ -285,7 +321,7 @@ class AutoCalibrator(Node):
         if not self._marker_seen():
             looks = pose_planner.search_poses(start, x_guess, p('search_tilt_deg').value, limits)
             if p('dry_run').value:
-                self._publish_plan(looks)
+                self._publish_poses(looks)
                 return (f'DRY RUN: marker not in view, {len(looks)} search poses on '
                         f'~/planned_poses')
             self._say(f'marker not in view: looking around ({len(looks)} directions)')
@@ -303,7 +339,7 @@ class AutoCalibrator(Node):
         poses = pose_planner.calibration_poses(
             start, x_guess, marker_base[:3, 3], p('num_poses').value, p('max_tilt_deg').value,
             p('max_roll_deg').value, p('distance_jitter_m').value, limits=limits)
-        self._publish_plan(poses)
+        self._publish_poses(poses)
         if p('dry_run').value:
             return f'DRY RUN: {len(poses)} calibration poses on ~/planned_poses'
         if len(poses) < solver.MIN_POSES:
@@ -320,6 +356,7 @@ class AutoCalibrator(Node):
                 self._say(f'pose {i}/{len(poses)} skipped: {error or "marker lost"}', warn=True)
                 continue
             robot_poses.append(self._flange())
+            self._publish_poses(robot_poses, self.captured_pub)
             marker_poses.append(marker)
             self._say(f'pose {i}/{len(poses)} captured ({len(robot_poses)} so far)')
 

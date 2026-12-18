@@ -1,0 +1,138 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+    Property Tree Widget:
+      Expanded: ~
+      Splitter Ratio: 0.5
+    Tree Height: 150
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Alpha: 0.5
+      Cell Size: 0.1
+      Class: rviz_default_plugins/Grid
+      Color: 160; 160; 164
+      Enabled: true
+      Name: Grid
+      Plane Cell Count: 20
+      Reference Frame: <Fixed Frame>
+      Value: true
+    - Alpha: 1
+      Class: rviz_default_plugins/RobotModel
+      Collision Enabled: false
+      Description Source: Topic
+      Description Topic:
+        Depth: 5
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /robot_description
+      Enabled: true
+      Name: Robot
+      TF Prefix: ""
+      Update Interval: 0
+      Value: true
+      Visual Enabled: true
+    - Alpha: 1
+      Arrow Length: 0.08
+      Axes Length: 0.05
+      Axes Radius: 0.004
+      Class: rviz_default_plugins/PoseArray
+      Color: 255; 200; 0
+      Enabled: true
+      Head Length: 0.02
+      Head Radius: 0.01
+      Name: Planned poses (flange)
+      Shaft Length: 0.06
+      Shaft Radius: 0.004
+      Shape: Arrow (Flat)
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /hand_eye_auto_calibrator/planned_poses
+      Value: true
+    - Alpha: 1
+      Arrow Length: 0.1
+      Axes Length: 0.05
+      Axes Radius: 0.004
+      Class: rviz_default_plugins/PoseArray
+      Color: 0; 220; 0
+      Enabled: true
+      Head Length: 0.025
+      Head Radius: 0.015
+      Name: Captured poses
+      Shaft Length: 0.08
+      Shaft Radius: 0.006
+      Shape: Arrow (3D)
+      Topic:
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /hand_eye_auto_calibrator/captured_poses
+      Value: true
+    - Alpha: 1
+      Axes Length: 0.08
+      Axes Radius: 0.006
+      Class: rviz_default_plugins/Pose
+      Color: 255; 25; 0
+      Enabled: true
+      Head Length: 0.3
+      Head Radius: 0.1
+      Name: Marker (as seen now)
+      Shaft Length: 1
+      Shaft Radius: 0.05
+      Shape: Axes
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /aruco_single/pose
+      Value: true
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Max Value: 1
+      Median window: 5
+      Min Value: 0
+      Name: Camera and status
+      Normalize Range: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /hand_eye_auto_calibrator/view
+      Value: true
+  Enabled: true
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: base_link
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/FocusCamera
+    - Class: rviz_default_plugins/Measure
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 2.0
+      Focal Point:
+        X: 0.4
+        Y: 0.0
+        Z: 0.3
+      Name: Current View
+      Pitch: 0.5
+      Target Frame: <Fixed Frame>
+      Value: Orbit (rviz)
+      Yaw: 0.4
+Window Geometry:
+  Displays:
+    collapsed: false
+  Height: 900
+  Width: 1400

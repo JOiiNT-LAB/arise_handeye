@@ -5,6 +5,7 @@
 - New `auto_calibrator` node: finds the ArUco marker (looks around if it is not in view), moves
   the arm around it inside a safety box, captures, solves and reports PASS/FAIL on the marker
   spread. `dry_run` shows the planned poses without moving. Never installs, never publishes TF.
+  `rviz:=true` opens a view of the run (planned and captured poses, camera image with status).
 - Solver: least-squares refinement after Tsai-Lenz, outlier captures dropped, marker spread
   reported with every result.
 - Manual node: services are `std_srvs/Trigger` (were `Empty`) and answer with what happened; new
