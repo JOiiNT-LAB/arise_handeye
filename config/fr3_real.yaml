@@ -1,0 +1,7 @@
+# Real Franka Research 3 (franka_ros2 v0.1.8, panda_* naming). Same frames as
+# generic_arm_controller/config/robots/fr3_real.yaml.
+/**:
+  ros__parameters:
+    robot: fr3_real
+    ee_frame_id: panda_link8
+    camera_root_frame: camera_link

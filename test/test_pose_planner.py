@@ -1,0 +1,58 @@
+"""Planned poses stay in the safety box, look at the marker and give a solvable set."""
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+from hand_eye_calibration_ros2 import pose_planner, solver
+
+
+def _tf(rotation, translation):
+    m = np.eye(4)
+    m[:3, :3] = rotation.as_matrix()
+    m[:3, 3] = translation
+    return m
+
+
+X = _tf(Rotation.from_quat([0.658, -0.284, 0.6375, 0.282]), [0.022, -0.064, 0.037])
+# camera above the marker, looking down at it from ~40 cm
+CAM0 = _tf(Rotation.from_euler('x', 180, degrees=True), [0.5, 0.0, 0.45])
+START = CAM0 @ np.linalg.inv(X)
+MARKER = _tf(Rotation.identity(), [0.52, 0.03, 0.05])
+LIMITS = pose_planner.Limits(max_offset_m=0.15, max_rotation_deg=50.0, min_z_m=0.10)
+
+
+def test_calibration_poses_are_safe_look_at_the_marker_and_solve():
+    poses = pose_planner.calibration_poses(START, X, MARKER[:3, 3], count=15, limits=LIMITS)
+    assert len(poses) == 15
+    for flange in poses:
+        assert LIMITS.violation(flange, START) is None
+        cam = flange @ X
+        view = MARKER[:3, 3] - cam[:3, 3]
+        assert np.dot(cam[:3, 2], view / np.linalg.norm(view)) > 0.999  # marker centred
+    # the marker as each pose would see it: the solver must give X back
+    seen = [np.linalg.inv(f @ X) @ MARKER for f in poses]
+    estimate, info = solver.solve(poses, seen)
+    np.testing.assert_allclose(estimate, X, atol=1e-6)
+
+
+def test_a_rough_camera_estimate_still_keeps_the_marker_near_the_centre():
+    wrong = X @ _tf(Rotation.from_euler('xyz', [2, -2, 1], degrees=True), [0.01, -0.01, 0.01])
+    for flange in pose_planner.calibration_poses(START, wrong, MARKER[:3, 3], limits=LIMITS):
+        cam = flange @ X  # where the camera really is
+        view = MARKER[:3, 3] - cam[:3, 3]
+        angle = np.degrees(np.arccos(np.dot(cam[:3, 2], view / np.linalg.norm(view))))
+        assert angle < 10.0  # well inside a ~40 deg half field of view
+
+
+def test_search_poses_keep_the_camera_in_place_and_respect_the_limits():
+    poses = pose_planner.search_poses(START, X, tilt_deg=25.0, limits=LIMITS)
+    assert len(poses) == 12
+    for flange in poses:
+        assert LIMITS.violation(flange, START) is None
+        np.testing.assert_allclose((flange @ X)[:3, 3], CAM0[:3, 3], atol=1e-9)
+
+
+def test_poses_outside_a_tight_box_are_shrunk_or_left_out():
+    tight = pose_planner.Limits(max_offset_m=0.05, max_rotation_deg=50.0, min_z_m=0.10)
+    poses = pose_planner.calibration_poses(START, X, MARKER[:3, 3], limits=tight)
+    assert all(tight.violation(f, START) is None for f in poses)

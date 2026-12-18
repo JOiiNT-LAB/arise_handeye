@@ -1,0 +1,8 @@
+# Franka Research 3 in Gazebo (robot:=fr3). The simulated camera sits exactly where
+# hand_eye_transform_fr3_real.yaml says: a good run gives that file back.
+/**:
+  ros__parameters:
+    robot: fr3
+    ee_frame_id: fr3_link8
+    camera_root_frame: camera_link
+    use_sim_time: true

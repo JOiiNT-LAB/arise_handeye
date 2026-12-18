@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from hand_eye_calibration_ros2.hand_eye_calibration_node import hand_eye_calibration
+from hand_eye_calibration_ros2.solver import CalibrationError, solve, tsai_lenz
 
 
 def _tf(rotation, translation):
@@ -35,13 +35,13 @@ def _varied(rng, n=8):
 
 def test_recovers_the_mount_exactly_without_noise():
     rng = np.random.default_rng(0)
-    estimate = hand_eye_calibration(*_captures(_varied(rng), rng))
+    estimate = tsai_lenz(*_captures(_varied(rng), rng))
     np.testing.assert_allclose(estimate, X, atol=1e-9)
 
 
 def test_stays_within_a_few_millimetres_with_detection_noise():
     rng = np.random.default_rng(1)
-    estimate = hand_eye_calibration(*_captures(_varied(rng, 12), rng, noise=True))
+    estimate = tsai_lenz(*_captures(_varied(rng, 12), rng, noise=True))
     assert np.linalg.norm(estimate[:3, 3] - X[:3, 3]) < 0.005
     angle = (Rotation.from_matrix(estimate[:3, :3]) * Rotation.from_matrix(X[:3, :3]).inv())
     assert np.rad2deg(angle.magnitude()) < 1.0  # Tsai-Lenz under noise: ~0.5 deg here
@@ -52,5 +52,15 @@ def test_rotations_about_one_axis_only_are_refused():
     rng = np.random.default_rng(2)
     wrist_only = [DOWN * Rotation.from_euler('z', a, degrees=True)
                   for a in (-40, -15, 0, 20, 45, 70)]
-    with pytest.raises(ValueError, match='stesso asse'):
-        hand_eye_calibration(*_captures(wrist_only, rng))
+    with pytest.raises(CalibrationError, match='one axis'):
+        tsai_lenz(*_captures(wrist_only, rng))
+
+
+def test_solve_refines_and_drops_a_bad_capture():
+    rng = np.random.default_rng(3)
+    robot, marker = _captures(_varied(rng, 12), rng, noise=True)
+    marker[4] = marker[4] @ _tf(Rotation.identity(), [0.03, 0.0, 0.0])  # one capture 3 cm off
+    estimate, info = solve(robot, marker)
+    assert info['dropped'] == [4]
+    assert np.linalg.norm(estimate[:3, 3] - X[:3, 3]) < 0.003
+    assert max(info['spread_mm']) < 5.0

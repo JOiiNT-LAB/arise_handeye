@@ -1,162 +1,145 @@
 # handeye_ros2
 
-## Overview
-ament_python package `hand_eye_calibration_ros2` containing a single hand-eye calibration node.
+Calibrates a camera mounted on the arm (eye-in-hand) from an ArUco marker: it finds the fixed
+transform **end effector → camera**. ROS 2 package `hand_eye_calibration_ros2`, two nodes:
 
-## ROS 2 Hand-Eye Calibration Package
-This ROS 2 package provides a Python node that performs Hand-Eye calibration (AX=XB method) using the Tsai-Lenz algorithm. It determines the fixed transform between a robot's end-effector and a camera mounted on it (eye-in-hand).
-
-The node subscribes to the robot end-effector pose and the marker pose, offers services to capture poses and to run the calibration itself, and writes the result to a YAML file (and, with `publish_tf:=true`, publishes it as a static TF2 transform).
-
-### Requirements
-- ROS 2 (Humble Hawksbill or later recommended)
-- Python 3
-- Python packages: numpy, scipy (for `scipy.spatial.transform.Rotation`), PyYAML
-  - `scipy` needs to actually be a build compatible with your numpy version - see the note below if you hit a `numpy.dtype size changed` error on import.
-- ROS 2 packages: rclpy, geometry_msgs, std_srvs, tf2_ros
-
-```bash
-mkdir -p ~/ros2_ws/src
-cd ~/ros2_ws/src
-git clone git@github.com:JOiiNT-LAB/handeye_ros2.git
-```
-
-```bash
-cd ~/ros2_ws
-colcon build --packages-select hand_eye_calibration_ros2
-```
-
-#### numpy/scipy ABI mismatch
-If the node crashes on startup with `ValueError: numpy.dtype size changed, may indicate binary incompatibility`, it means an apt-installed `python3-scipy` (built for an older numpy) is shadowing a newer numpy pulled in separately (e.g. via pip). Fix with:
-```bash
-pip3 install --upgrade --no-cache-dir 'scipy>=1.13'
-```
-
-### Node parameters
-The node is robot-agnostic - the frames that differ between setups are exposed as parameters instead of being hardcoded:
-
-| Parameter | Default | Description |
+| Node | What you do | What it does |
 |---|---|---|
-| `robot_pose_topic` | `/fk_pose` | `geometry_msgs/PoseStamped` topic publishing the end-effector pose in the robot base frame. |
-| `ee_frame_id` | `tool0` | Frame id used as the parent of the published calibration TF - must be a frame that actually exists in the live TF tree published by your robot (check with `ros2 run tf2_ros tf2_echo <base_frame> <ee_frame_id>` before calibrating). |
-| `camera_root_frame` | `camera_link` | Frame the calibration TF is published against (see below) - should be the root of the camera driver's own static TF tree. |
-| `publish_tf` | `false` | Also publish the result on `/tf_static`. Leave it off when another node already publishes the calibration in use (e.g. from a reviewed YAML): the new result would replace it in every running node before anyone checked it. |
+| `auto_calibrator` | put the arm at a safe pose near the marker, start it | finds the marker, moves around it, captures, solves, saves, says PASS/FAIL |
+| `hand_eye_calibration_node` | move the arm yourself and call a service at each pose | captures and solves |
 
-Example for a robot whose FK node publishes `/fk_pose` and whose reachable end-effector frame is `panda_link8`:
+Neither node installs the result or publishes it on TF unless asked: in the
+[`ros2_arise_vulcanexus`](https://github.com/JOiiNT-LAB/ros2_arise_vulcanexus) workspace you check
+and install it with `generic_arm_controller`'s `install_hand_eye` (see that workspace's
+`docs/hand-eye-calibration.md`).
+
+## Automatic calibration
+
+Needs, already running: the arm controller (`/fk_pose`, `/target_cartesian_pose`,
+`/ik_action_result`, i.e. `generic_arm_controller`'s `ik_trajectory_node` and `fk_node`), the
+camera and `aruco_single` (`/aruco_single/pose`), and the camera's TF from the end effector
+(the calibration in use, or the robot model in simulation).
+
 ```bash
-ros2 run hand_eye_calibration_ros2 hand_eye_calibration_node --ros-args \
-  -p robot_pose_topic:=/fk_pose -p ee_frame_id:=panda_link8
+# 1. jog the arm to a safe pose, camera roughly towards the marker, 30-60 cm away
+# 2. look first: the planned poses go to RViz (PoseArray on /hand_eye_auto_calibrator/planned_poses)
+ros2 launch hand_eye_calibration_ros2 hand_eye.launch.py robot:=fr3_real start:=true dry_run:=true
+# 3. run it (about 1-2 min) and follow it
+ros2 launch hand_eye_calibration_ros2 hand_eye.launch.py robot:=fr3_real start:=true
+ros2 topic echo /hand_eye_auto_calibrator/status
 ```
 
-### Why `camera_root_frame` matters
-The marker pose from `aruco_ros` is expressed in the camera's optical frame (e.g. `camera_color_optical_frame`), which already has a parent published by the camera driver's own static TF tree (e.g. `realsense2_camera`'s `camera_link -> camera_color_frame -> camera_color_optical_frame`). Publishing the calibration result directly against that optical frame would give it a *second*, conflicting parent, splitting TF into two disconnected trees.
+Without `start:=true` it waits for `ros2 service call /auto_calibrate std_srvs/srv/Trigger`.
+Stop at any time with `ros2 service call /auto_calibrate_stop std_srvs/srv/Trigger`: the current
+motion is cancelled (`/ik_cancel`) and the arm stays where it is.
 
-To avoid this, the node looks up the known, already-published offset between `camera_root_frame` and the frame the marker pose is actually reported in, and publishes the calibration transform against `camera_root_frame` instead - cleanly attaching to the camera's existing tree. If that lookup fails (e.g. the camera driver isn't running yet), the node falls back to publishing directly against the marker's frame and logs a warning.
+What happens:
+1. **Find the marker.** If it is not in view, the camera tilts in place on two rings (12 directions,
+   up to `search_tilt_deg`) until it sees it.
+2. **Plan.** Up to `num_poses` camera poses on a cap around the marker, all looking at it: tilted
+   up to `max_tilt_deg`, rolled up to `max_roll_deg`, closer and farther by `distance_jitter_m`.
+   Rotations about three axes are what the solver needs. A pose outside the safety box has its
+   tilt reduced until it fits, or is left out.
+3. **Capture.** At each pose: wait until the arm is still, average `samples_per_pose` detections.
+   A pose the arm cannot reach or where the marker is lost is skipped and reported.
+4. **Solve and judge.** Tsai-Lenz, refined by least squares on "the marker does not move",
+   captures far from the others (outliers) dropped. PASS if the marker moves at most
+   `max_spread_mm` on every axis in the base frame. Then back to the start pose.
 
-### Nodes to launch
-RealSense camera:
+Output in `results_dir` (default `~/ros2_ws/calibration_results/`):
+`hand_eye_calibration_ws_results.yaml` (the result, the format `install_hand_eye` reads) and
+`auto_<robot>_<date>.yaml` (the same plus a `report`: spread, captures, skipped poses).
+The spread is measured on the captures used for the solution, so it is optimistic: for an
+independent check record a capture with `capture_hand_eye` and score it with `evaluate_hand_eye`.
+
+In the FR3 Gazebo simulation (`robot:=fr3`) the camera sits exactly where the robot model puts it,
+so the result can be compared with the truth: 13 poses in ~70 s, 3 mm and 0.13° from it.
+
+### Safety (real robot)
+
+Every planned flange pose stays within `max_offset_m` (0.15 m) and `max_rotation_deg` (50°) of
+the start pose and above `min_z_m` (0.10 m) in the base frame. The node checks nothing else: no
+collisions with the table, the marker's support or the cable. Start from a pose with free space
+around, run `dry_run:=true` first and keep the robot's emergency stop at hand. Speed is the arm
+controller's (`trajectory_duration`, `max_joint_speed` in its robot profile).
+
+## Manual calibration
+
 ```bash
-ros2 launch realsense2_camera rs_launch.py
+ros2 launch hand_eye_calibration_ros2 hand_eye.launch.py robot:=fr3_real mode:=manual
+# at each pose: move the arm, let it stop, marker in view, then
+ros2 service call /calibration_take_pose std_srvs/srv/Trigger
+# at least 3 poses, with the wrist tilted in different directions (not only the last joint); then
+ros2 service call /calibrate std_srvs/srv/Trigger
 ```
 
-ArUco marker detector (adjust `marker_size`/`marker_id` to your printed marker):
+Every service answers with what happened. A capture is refused while the arm moves or turns
+(`still_*` parameters) or when the marker detection is older than `marker_max_age_s`: the arm
+and marker poses are paired by latest message, and a moving arm pairs with a detection a few
+hundred ms old. Captures are kept across `/calibrate` calls (add more and solve again);
+`/calibration_reset` drops them. `publish_tf:=true` also publishes the result on `/tf_static`:
+leave it off when the stack already publishes the calibration in use.
+
+## Parameters
+
+Per robot in `config/<robot>.yaml` (`fr3_real`, `fr3`, `ur10e`): `robot`, `ee_frame_id`,
+`camera_root_frame`, `use_sim_time`.
+
+| Parameter | Default | Node | Meaning |
+|---|---|---|---|
+| `robot_pose_topic` | `/fk_pose` | both | end-effector pose in the base frame |
+| `marker_pose_topic` | `/aruco_single/pose` | both | marker pose in the camera optical frame |
+| `ee_frame_id` | `tool0` | both | parent frame of the result: must exist in the live TF tree |
+| `camera_root_frame` | `camera_link` | both | child frame of the result (see below) |
+| `results_dir` | `~/ros2_ws/calibration_results` | both | where results are written |
+| `still_window_s`, `still_tolerance_m`, `still_tolerance_deg` | 1.0, 0.0015, 0.3 | both | how still the arm must be |
+| `marker_max_age_s` | 0.5 | both | max age of the marker detection |
+| `require_still`, `publish_tf` | true, false | manual | capture guard on, TF off |
+| `robot` | `''` | auto | profile name, for the install hint |
+| `initial_guess` | none | auto | ee → optical frame `[x y z qx qy qz qw]` if TF has no camera yet |
+| `num_poses`, `max_tilt_deg`, `max_roll_deg`, `distance_jitter_m` | 15, 30, 45, 0.05 | auto | the poses |
+| `search_tilt_deg` | 25 | auto | how far the search looks |
+| `max_offset_m`, `max_rotation_deg`, `min_z_m` | 0.15, 50, 0.10 | auto | safety box |
+| `samples_per_pose`, `settle_timeout_s`, `move_timeout_s` | 5, 8, 30 | auto | capture timing |
+| `max_spread_mm` | 5.0 | auto | PASS limit |
+| `dry_run`, `start_on_launch` | false, false | auto | |
+| `target_pose_topic`, `ik_result_topic`, `ik_reason_topic`, `ik_cancel_topic` | `/target_cartesian_pose`, `/ik_action_result`, `/ik_action_result_reason`, `/ik_cancel` | auto | the arm controller's interface |
+
+Launch arguments: `robot`, `mode` (`auto`/`manual`), `start`, `dry_run`, `start_aruco` (off:
+the workspace's robot launch already starts `aruco_single`), `marker_id`, `marker_size`,
+`image_topic`, `camera_info_topic`.
+
+### Why `camera_root_frame`
+
+The marker pose is in the optical frame (`camera_color_optical_frame`), which already has a parent
+in the camera driver's own TF tree (`camera_link → camera_color_frame → camera_color_optical_frame`).
+A result published against the optical frame would give it a second parent and split the TF tree.
+So the result is corrected by the driver's `camera_root_frame → optical` transform and given
+against `camera_root_frame`. If that TF is missing (camera driver not running) it falls back to
+the optical frame with a warning.
+
+## Code
+
+| File | Content |
+|---|---|
+| `solver.py` | Tsai-Lenz, least-squares refinement, marker spread, outliers (no ROS) |
+| `pose_planner.py` | search poses and the cap of calibration poses, safety box (no ROS) |
+| `quality.py` | the "arm still, marker fresh" capture guard |
+| `transforms.py` | 4x4 matrices ↔ ROS messages |
+| `calibration_node.py` | manual node, shared parameters, saving the result |
+| `auto_calibrator.py` | automatic node |
+
+Tests: `colcon test --packages-select hand_eye_calibration_ros2` (in the workspace container add
+`--pytest-args -p no:anyio`). `test_pose_planner.py` checks that planned poses stay in the box,
+look at the marker, and give the camera mount back through the solver.
+
+## Install
+
 ```bash
-ros2 launch aruco_ros single.launch.py \
-  image_topic:=/camera/camera/color/image_raw \
-  camera_info_topic:=/camera/camera/color/camera_info \
-  marker_size:=0.15 marker_id:=26 camera_frame:=camera_color_optical_frame
+cd ~/ros2_ws/src && git clone https://github.com/JOiiNT-LAB/handeye_ros2.git
+cd ~/ros2_ws && colcon build --packages-select hand_eye_calibration_ros2
 ```
 
-### Calibration process
-Calibration is a two-phase process.
-
-#### Phase 1: Capturing poses
-A reliable calibration needs at least 3 distinct poses. More poses - and more spatially varied ones - generally give better results. Favor real rotational diversity between captures (not just translation on a single plane), since the underlying AX=XB solve needs it to be well-conditioned.
-
-Move the robot to a position where the marker is visible and stable for the camera, then call:
-```bash
-ros2 service call /calibration_take_pose std_srvs/srv/Empty {}
-```
-The node logs a success or warning message.
-
-Repeat this at least 3 times, moving the robot to significantly different poses between captures.
-
-#### Phase 2: Running the calibration
-Once enough poses are captured, run:
-```bash
-ros2 service call /calibrate std_srvs/srv/Empty {}
-```
-The node runs the Hand-Eye calibration algorithm. On success it logs the resulting transformation matrix (end-effector -> camera) and saves it to YAML; with `publish_tf:=true` it also publishes it as a static TF2 transform (`ee_frame_id` -> `camera_root_frame`, see above). The real log messages are in Italian; the lines below are translated examples:
-
-```
-[INFO] [hand_eye_calibrator_python]: Calibration completed successfully!
-[INFO] [hand_eye_calibrator_python]: Transformation matrix (End-Effector -> Camera):
-[[X.XXX Y.YYY Z.ZZZ W.WWW]
- [A.AAA B.BBB C.CCC D.DDD]
- [E.EEE F.FFF G.GGG H.HHH]
- [0.000 0.000 0.000 1.000]]
-[INFO] [hand_eye_calibrator_python]: Transform published on /tf_static.   (only with publish_tf:=true)
-```
-
-If the captured rotations are almost all about one axis (for example only the last joint
-turned), `/calibrate` refuses with `Calibrazione rifiutata: pose troppo simili...`: the offset
-along that axis cannot be measured. Capture more poses with the wrist tilted.
-
-#### Captured poses are kept, not reset
-Running `/calibrate` does **not** clear the captured poses: they accumulate for
-the lifetime of the node. This is deliberate - if the result doesn't look right
-you can keep capturing more poses and call `/calibrate` again, and the new solve
-uses the previous poses *plus* the new ones, instead of starting over.
-
-The flip side: **restarting the node loses every captured pose**, and there is no
-way to drop a single bad capture - to start from a clean set, restart the node.
-
-#### Capture quality guard
-`take_pose_callback` pairs the latest robot pose message with the latest marker
-pose message *without* synchronizing their timestamps. With the arm at rest this
-is fine, but capturing while the arm is still moving or settling pairs the
-current arm pose with a marker detection that is several hundred milliseconds
-old (image pipeline latency), which silently misplaces that capture by
-centimetres - and a few such captures are enough to ruin the whole calibration.
-
-The node therefore refuses to capture unless the arm has been still and the
-marker detection is fresh, logging the reason instead of storing a bad pose:
-
-```
-[WARN] POSA NON CATTURATA: il braccio si sta ancora muovendo (12.4 mm negli
-       ultimi 1.0 s, tolleranza 1.5 mm): fermalo e riprova. (Catture valide finora: 7)
-```
-
-| Parameter | Default | Description |
-|---|---|---|
-| `require_still` | `true` | Set to `false` to disable the guard entirely. |
-| `still_window_s` | `1.0` | How long the arm must have been still. |
-| `still_tolerance_m` | `0.0015` | Max end-effector movement allowed within that window. |
-| `still_tolerance_deg` | `0.3` | Max end-effector rotation allowed within that window (a J7 turn barely moves the flange). |
-| `marker_max_age_s` | `0.5` | Max age of the latest marker detection. |
-
-#### Saving to YAML (dual save)
-The transform is saved to two locations:
-
-- **Package share directory**: `install/hand_eye_calibration_ros2/share/hand_eye_calibration_ros2/config/hand_eye_calibration_pkg_share.yaml` - convenient for distributing the package.
-- **Workspace `calibration_results` directory**: `~/ros2_ws/calibration_results/hand_eye_calibration_ws_results.yaml` (assuming your workspace is `~/ros2_ws`) - convenient for direct access and debugging.
-
-Neither file is read by anything automatically. In the
-[`ros2_arise_vulcanexus`](https://github.com/JOiiNT-LAB/ros2_arise_vulcanexus) workspace the
-result is checked and installed per robot with `generic_arm_controller`'s `evaluate_hand_eye` /
-`install_hand_eye` tools: see that workspace's `docs/hand-eye-calibration.md`.
-
-## Interface
-- Package `hand_eye_calibration_ros2` (ament_python) with console script `hand_eye_calibration_node` [setup.py:entry_points].
-- Node, services, topics and parameters: see [`./hand_eye_calibration_ros2/README.md`](./hand_eye_calibration_ros2/README.md).
-
-## Invariants
-- `package.xml` declares `rclpy`, `geometry_msgs`, `sensor_msgs`, `tf2_ros`; the node also imports `std_srvs`, `numpy`, `scipy`, `yaml` and `ament_index_python`, which are not declared there [package.xml, hand_eye_calibration_ros2/hand_eye_calibration_node.py:imports].
-- `package.xml` and `setup.py` still carry `TODO` description and license placeholders [package.xml:description, license; setup.py:description, license].
-- `setup.py` installs only the ament resource marker and `package.xml`; no `config/` directory is installed [setup.py:data_files].
-
-## Side Effects
-- Running the node writes YAML files and can publish `/tf_static`; see [`./hand_eye_calibration_ros2/README.md`](./hand_eye_calibration_ros2/README.md).
-
-## Verification
-- Run: `colcon test --packages-select hand_eye_calibration_ros2` (not run here). Tests: `test/test_hand_eye_solver.py`, plus ament `test_flake8.py`, `test_pep257.py`, `test_copyright.py`.
+Needs ROS 2 Humble or later, numpy, scipy ≥ 1.4, PyYAML, `aruco_ros`. If the node crashes with
+`numpy.dtype size changed`, an apt `python3-scipy` built for an older numpy shadows a newer numpy:
+`pip3 install --upgrade --no-cache-dir 'scipy>=1.13'`.
