@@ -15,7 +15,8 @@ setup(
     zip_safe=True,
     maintainer='arise',
     maintainer_email='leop94@live.com',
-    description='TODO: Package description',
+    description=('Eye-in-hand calibration (Tsai-Lenz) of a camera on a robot arm, '
+                 'from end-effector and ArUco marker poses'),
     license='TODO: License declaration',
     tests_require=['pytest'],
     entry_points={

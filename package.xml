@@ -3,7 +3,7 @@
 <package format="3">
   <name>arise_handeye</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>Eye-in-hand calibration (Tsai-Lenz) of a camera on a robot arm, from end-effector and ArUco marker poses</description>
   <maintainer email="leop94@live.com">arise</maintainer>
   <license>TODO: License declaration</license>
 
