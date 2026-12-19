@@ -143,7 +143,7 @@ The transform is saved to two locations:
 
 Neither file is read by anything automatically. In the
 [`ros2_arise_vulcanexus`](https://github.com/JOiiNT-LAB/ros2_arise_vulcanexus) workspace the
-result is checked and installed per robot with `generic_arm_controller`'s `evaluate_hand_eye` /
+result is checked and installed per robot with `arise_arm_controller`'s `evaluate_hand_eye` /
 `install_hand_eye` tools: see that workspace's `docs/hand-eye-calibration.md`.
 
 ## Interface

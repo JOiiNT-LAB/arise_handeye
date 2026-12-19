@@ -283,7 +283,7 @@ class HandEyeCalibratorNode(Node):
         self.camera_root_frame = self.get_parameter('camera_root_frame').value
 
         # FK pose topic and end-effector frame, configurable because the frame changes
-        # per robot: generic_arm_controller publishes /fk_pose for every robot, the frame
+        # per robot: arise_arm_controller publishes /fk_pose for every robot, the frame
         # is the profile's end_effector_frame (tool0 on UR10e, panda_link8 on the real FR3).
         self.declare_parameter('robot_pose_topic', '/fk_pose')
         self.declare_parameter('ee_frame_id', 'tool0')
