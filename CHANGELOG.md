@@ -5,6 +5,7 @@
 - Repository renamed `handeye_ros2` → `arise_handeye` (the old URL redirects), package renamed
   `hand_eye_calibration_ros2` → `arise_handeye`. Node, service and topic names are unchanged
   (`hand_eye_calibration_node`, `/calibration_take_pose`, `/calibrate`).
+- Licensed Apache-2.0 (LICENSE, CONTRIBUTING.md, headers in the Python sources), like the other ARISE modules.
 
 ## v1.0.0 (2026-12-19)
 

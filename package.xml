@@ -5,7 +5,7 @@
   <version>0.0.0</version>
   <description>Eye-in-hand calibration (Tsai-Lenz) of a camera on a robot arm, from end-effector and ArUco marker poses</description>
   <maintainer email="leop94@live.com">arise</maintainer>
-  <license>TODO: License declaration</license>
+  <license>Apache-2.0</license>
 
   <depend>rclpy</depend>
   <depend>geometry_msgs</depend>
