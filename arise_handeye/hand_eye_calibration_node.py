@@ -220,8 +220,7 @@ def save_calibration_to_yaml(transform_stamped: TransformStamped, node: Node):
 
     # --- PRIMO SALVATAGGIO: Nella directory 'share/config' del pacchetto ---
     try:
-        # Assicurati che 'hand_eye_calibration_node' sia il NOME VERO del tuo pacchetto ROS 2
-        pkg_name = 'hand_eye_calibration_ros2' # SOSTITUISCI CON IL NOME VERO DEL TUO PACCHETTO!
+        pkg_name = 'arise_handeye'
         pkg_share_dir = get_package_share_directory(pkg_name)
         config_dir_pkg = os.path.join(pkg_share_dir, 'config')
         os.makedirs(config_dir_pkg, exist_ok=True)

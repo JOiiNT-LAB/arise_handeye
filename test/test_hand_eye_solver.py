@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from hand_eye_calibration_ros2.hand_eye_calibration_node import hand_eye_calibration
+from arise_handeye.hand_eye_calibration_node import hand_eye_calibration
 
 
 def _tf(rotation, translation):

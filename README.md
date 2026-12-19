@@ -1,7 +1,7 @@
-# handeye_ros2
+# arise_handeye
 
 ## Overview
-ament_python package `hand_eye_calibration_ros2` containing a single hand-eye calibration node.
+ament_python package `arise_handeye` containing a single hand-eye calibration node.
 
 ## ROS 2 Hand-Eye Calibration Package
 This ROS 2 package provides a Python node that performs Hand-Eye calibration (AX=XB method) using the Tsai-Lenz algorithm. It determines the fixed transform between a robot's end-effector and a camera mounted on it (eye-in-hand).
@@ -18,12 +18,12 @@ The node subscribes to the robot end-effector pose and the marker pose, offers s
 ```bash
 mkdir -p ~/ros2_ws/src
 cd ~/ros2_ws/src
-git clone git@github.com:JOiiNT-LAB/handeye_ros2.git
+git clone git@github.com:JOiiNT-LAB/arise_handeye.git
 ```
 
 ```bash
 cd ~/ros2_ws
-colcon build --packages-select hand_eye_calibration_ros2
+colcon build --packages-select arise_handeye
 ```
 
 #### numpy/scipy ABI mismatch
@@ -44,7 +44,7 @@ The node is robot-agnostic - the frames that differ between setups are exposed a
 
 Example for a robot whose FK node publishes `/fk_pose` and whose reachable end-effector frame is `panda_link8`:
 ```bash
-ros2 run hand_eye_calibration_ros2 hand_eye_calibration_node --ros-args \
+ros2 run arise_handeye hand_eye_calibration_node --ros-args \
   -p robot_pose_topic:=/fk_pose -p ee_frame_id:=panda_link8
 ```
 
@@ -138,7 +138,7 @@ marker detection is fresh, logging the reason instead of storing a bad pose:
 #### Saving to YAML (dual save)
 The transform is saved to two locations:
 
-- **Package share directory**: `install/hand_eye_calibration_ros2/share/hand_eye_calibration_ros2/config/hand_eye_calibration_pkg_share.yaml` - convenient for distributing the package.
+- **Package share directory**: `install/arise_handeye/share/arise_handeye/config/hand_eye_calibration_pkg_share.yaml` - convenient for distributing the package.
 - **Workspace `calibration_results` directory**: `~/ros2_ws/calibration_results/hand_eye_calibration_ws_results.yaml` (assuming your workspace is `~/ros2_ws`) - convenient for direct access and debugging.
 
 Neither file is read by anything automatically. In the
@@ -147,16 +147,16 @@ result is checked and installed per robot with `generic_arm_controller`'s `evalu
 `install_hand_eye` tools: see that workspace's `docs/hand-eye-calibration.md`.
 
 ## Interface
-- Package `hand_eye_calibration_ros2` (ament_python) with console script `hand_eye_calibration_node` [setup.py:entry_points].
-- Node, services, topics and parameters: see [`./hand_eye_calibration_ros2/README.md`](./hand_eye_calibration_ros2/README.md).
+- Package `arise_handeye` (ament_python) with console script `hand_eye_calibration_node` [setup.py:entry_points].
+- Node, services, topics and parameters: see [`./arise_handeye/README.md`](./arise_handeye/README.md).
 
 ## Invariants
-- `package.xml` declares `rclpy`, `geometry_msgs`, `sensor_msgs`, `tf2_ros`; the node also imports `std_srvs`, `numpy`, `scipy`, `yaml` and `ament_index_python`, which are not declared there [package.xml, hand_eye_calibration_ros2/hand_eye_calibration_node.py:imports].
+- `package.xml` declares `rclpy`, `geometry_msgs`, `sensor_msgs`, `tf2_ros`; the node also imports `std_srvs`, `numpy`, `scipy`, `yaml` and `ament_index_python`, which are not declared there [package.xml, arise_handeye/hand_eye_calibration_node.py:imports].
 - `package.xml` and `setup.py` still carry `TODO` description and license placeholders [package.xml:description, license; setup.py:description, license].
 - `setup.py` installs only the ament resource marker and `package.xml`; no `config/` directory is installed [setup.py:data_files].
 
 ## Side Effects
-- Running the node writes YAML files and can publish `/tf_static`; see [`./hand_eye_calibration_ros2/README.md`](./hand_eye_calibration_ros2/README.md).
+- Running the node writes YAML files and can publish `/tf_static`; see [`./arise_handeye/README.md`](./arise_handeye/README.md).
 
 ## Verification
-- Run: `colcon test --packages-select hand_eye_calibration_ros2` (not run here). Tests: `test/test_hand_eye_solver.py`, plus ament `test_flake8.py`, `test_pep257.py`, `test_copyright.py`.
+- Run: `colcon test --packages-select arise_handeye` (not run here). Tests: `test/test_hand_eye_solver.py`, plus ament `test_flake8.py`, `test_pep257.py`, `test_copyright.py`.

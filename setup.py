@@ -1,6 +1,6 @@
 from setuptools import find_packages, setup
 
-package_name = 'hand_eye_calibration_ros2'
+package_name = 'arise_handeye'
 
 setup(
     name=package_name,

@@ -1,4 +1,4 @@
-# hand_eye_calibration_ros2 (Python module)
+# arise_handeye (Python module)
 
 ## Overview
 Python module holding the Hand-Eye (AX=XB, Tsai-Lenz style) solver and the ROS 2 node that wraps it. The node collects pairs of (end-effector pose, ArUco marker pose), solves for the fixed end-effector -> camera transform, and saves it to YAML (optionally also publishing it on `/tf_static`).
@@ -28,7 +28,7 @@ Python module holding the Hand-Eye (AX=XB, Tsai-Lenz style) solver and the ROS 2
 - Robot and marker poses are paired by latest-message, not by timestamp [hand_eye_calibration_node.py:take_pose_callback].
 - The result is expressed against `ee_frame_id`. If the marker frame differs from `camera_root_frame`, the result is corrected by the TF lookup `camera_root_frame -> marker frame` and the child frame becomes `camera_root_frame`; if the lookup fails it falls back to the marker frame with a warning [hand_eye_calibration_node.py:calibrate_callback].
 - `/tf_static` is published only when `publish_tf` is true [hand_eye_calibration_node.py:calibrate_callback].
-- The package name used to find the share directory is hard-coded as `hand_eye_calibration_ros2` [hand_eye_calibration_node.py:save_calibration_to_yaml].
+- The package name used to find the share directory is hard-coded as `arise_handeye` [hand_eye_calibration_node.py:save_calibration_to_yaml].
 - Log messages are mostly Italian, with the "still turning" capture message in English [hand_eye_calibration_node.py].
 
 ## Side Effects
