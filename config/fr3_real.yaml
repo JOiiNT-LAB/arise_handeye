@@ -1,0 +1,21 @@
+# Real Franka Research 3 (franka_ros2 v0.1.8, panda_* naming). Same frames as
+# arise_arm_controller/config/robots/fr3_real.yaml.
+/**:
+  ros__parameters:
+    robot: fr3_real
+    ee_frame_id: panda_link8
+    camera_root_frame: camera_link
+    # Aluminium frame with columns behind the robot and crossbars at wrist height: smaller
+    # moves than the defaults, and flange + camera kept in a box in front of the robot.
+    max_offset_m: 0.06
+    max_rotation_deg: 40.0
+    max_tilt_deg: 25.0
+    max_roll_deg: 30.0
+    search_tilt_deg: 20.0
+    # [x_min x_max y_min y_max z_min z_max] in panda_link0: only in front of the robot (+x,
+    # towards the table with the marker), away from the columns behind it. Not measured.
+    workspace: [0.10, 0.80, -0.40, 0.40, 0.15, 0.85]
+    # The gripper fingers in the colour image (640x480, fingers as on 2026-12-18): the marker
+    # must stay out of these boxes [u_min v_min u_max v_max] px. Measured on one frame.
+    image_exclude: [0, 0, 305, 222, 565, 0, 640, 236]
+    image_margin_px: 20

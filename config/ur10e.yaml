@@ -1,0 +1,7 @@
+# UR10e. Recalibrate before using the real camera: the old file publishes against
+# camera_color_optical_frame (see the workspace docs/hand-eye-calibration.md).
+/**:
+  ros__parameters:
+    robot: ur10e
+    ee_frame_id: tool0
+    camera_root_frame: camera_link
